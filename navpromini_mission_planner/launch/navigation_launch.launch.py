@@ -220,8 +220,13 @@ def launch_setup(context, *args, **kwargs):
             fp['use_fixed_curvature_lookahead'] = True
             fp['curvature_lookahead_dist'] = 0.35
             fp['regulated_linear_scaling_min_radius'] = 0.70
-            fp['regulated_linear_scaling_min_speed'] = 0.12
-            fp['use_cost_regulated_linear_velocity_scaling'] = False
+            fp['regulated_linear_scaling_min_speed'] = 0.08
+            fp['use_cost_regulated_linear_velocity_scaling'] = True
+            fp['cost_scaling_dist'] = 0.60
+            fp['cost_scaling_gain'] = 2.0
+            fp['inflation_cost_scaling_factor'] = 2.5
+            fp['use_collision_detection'] = True
+            fp['max_allowed_time_to_collision_up_to_carrot'] = 1.0
 
             dwb = cs_params.setdefault('FollowPathDWB', {})
             dwb['max_vel_x'] = max_lin

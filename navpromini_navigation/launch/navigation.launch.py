@@ -133,8 +133,8 @@ def _setup(context, *args, **kwargs):
     if not os.path.isfile(keepout_mask):
         param_rewrites['global_costmap.global_costmap.ros__parameters.keepout_filter.enabled'] = 'false'
 
-    # Route collision monitor output to /cmd_vel so DiffDrive receives navigation commands
-    param_rewrites['collision_monitor.ros__parameters.cmd_vel_out_topic'] = 'cmd_vel'
+    # Route collision monitor output to cmd_vel_nav_safe so twist_mux multiplexes with teleop/docking
+    param_rewrites['collision_monitor.ros__parameters.cmd_vel_out_topic'] = 'cmd_vel_nav_safe'
 
     configured_params = RewrittenYaml(
         source_file=params_file,

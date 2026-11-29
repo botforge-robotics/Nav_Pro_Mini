@@ -106,17 +106,17 @@ controller_server:
       use_approach_linear_velocity_scaling: true
       approach_velocity_scaling_dist: 0.30
       min_approach_linear_velocity: 0.12
-      use_collision_detection: false
-      max_allowed_time_to_collision_up_to_carrot: 1.2
+      use_collision_detection: true
+      max_allowed_time_to_collision_up_to_carrot: 1.0
       use_regulated_linear_velocity_scaling: true
       regulated_linear_scaling_min_radius: 0.70
-      regulated_linear_scaling_min_speed: 0.12
+      regulated_linear_scaling_min_speed: 0.08
       use_fixed_curvature_lookahead: true
       curvature_lookahead_dist: 0.35
-      use_cost_regulated_linear_velocity_scaling: false
-      cost_scaling_dist: 0.50
-      cost_scaling_gain: 1.2
-      inflation_cost_scaling_factor: 2.6
+      use_cost_regulated_linear_velocity_scaling: true
+      cost_scaling_dist: 0.60
+      cost_scaling_gain: 2.0
+      inflation_cost_scaling_factor: 2.5
       transform_tolerance: 2.5
       allow_reversing: false
       max_robot_pose_search_dist: 2.0
@@ -210,13 +210,13 @@ local_costmap:
           marking: True
           data_type: "LaserScan"
           raytrace_max_range: 8.0
-          raytrace_min_range: 0.14
+          raytrace_min_range: 0.05
           obstacle_max_range: 5.0
-          obstacle_min_range: 0.14
+          obstacle_min_range: 0.05
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.5
-        inflation_radius: 0.45
+        cost_scaling_factor: 2.5
+        inflation_radius: 0.55
       always_send_full_costmap: True
 
 global_costmap:
@@ -251,9 +251,9 @@ global_costmap:
           marking: True
           data_type: "LaserScan"
           raytrace_max_range: 8.0
-          raytrace_min_range: 0.14
+          raytrace_min_range: 0.05
           obstacle_max_range: 5.0
-          obstacle_min_range: 0.14
+          obstacle_min_range: 0.05
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: True
@@ -261,8 +261,8 @@ global_costmap:
         unknown_cost_value: 0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.5
-        inflation_radius: 0.45
+        cost_scaling_factor: 2.5
+        inflation_radius: 0.55
       always_send_full_costmap: True
 
 map_saver:
@@ -397,31 +397,31 @@ collision_monitor:
     source_timeout: 1.0
     base_shift_correction: True
     stop_pub_timeout: 2.0
-    polygons: ["FootprintApproach"]
+    polygons: ["StopZone", "SlowdownEarly", "FootprintApproach"]
     StopZone:
       type: "circle"
-      radius: 0.15
+      radius: 0.18
       action_type: "stop"
-      min_points: 6
-      visualize: False
-      enabled: False
-    FootprintApproach:
-      type: "polygon"
-      action_type: "approach"
-      footprint_topic: "local_costmap/published_footprint"
-      time_before_collision: 0.8
-      simulation_time_step: 0.05
-      min_points: 6
+      min_points: 3
       visualize: False
       enabled: True
     SlowdownEarly:
       type: "circle"
       action_type: "slowdown"
-      radius: 0.38
-      slowdown_ratio: 0.75
-      min_points: 8
+      radius: 0.35
+      slowdown_ratio: 0.5
+      min_points: 3
       visualize: False
-      enabled: False
+      enabled: True
+    FootprintApproach:
+      type: "polygon"
+      action_type: "approach"
+      footprint_topic: "/local_costmap/published_footprint"
+      time_before_collision: 1.0
+      simulation_time_step: 0.05
+      min_points: 3
+      visualize: False
+      enabled: True
     observation_sources: ["scan"]
     scan:
       type: "scan"
