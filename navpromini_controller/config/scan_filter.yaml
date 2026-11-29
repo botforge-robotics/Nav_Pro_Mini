@@ -14,14 +14,9 @@ scan_to_scan_filter_chain:
         lower_replacement_value: .NaN
         upper_replacement_value: .inf
     filter2:
-      name: robot_body_box
-      type: laser_filters/LaserScanBoxFilter
+      name: robot_body_polygon
+      type: laser_filters/StaticLaserScanPolygonFilter
       params:
-        box_frame: base_link
-        min_x: -0.155
-        max_x: 0.08
-        min_y: -0.135
-        max_y: 0.135
-        min_z: -0.15
-        max_z: 0.45
+        polygon_frame: base_link
+        polygon: '[[0.08, 0.135], [0.08, -0.135], [-0.155, -0.135], [-0.155, 0.135]]'
         invert: false
