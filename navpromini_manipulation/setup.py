@@ -16,6 +16,7 @@ setup(
         (os.path.join('lib', package_name), [
             'scripts/object_manipulation_node',
             'scripts/manipulation_client',
+            'scripts/mission',
         ]),
     ],
     install_requires=['setuptools'],

@@ -28,7 +28,7 @@ WORLD_SPAWNS = {
     'empty':      {'x': '-0.52',  'y': '0.0',  'z': '0.02', 'yaw': '0.0'},
     'office':     {'x': '-0.52',  'y': '-6.5', 'z': '0.02', 'yaw': '0.0'},   # lobby dock
     'cafe':       {'x': '-4.67',  'y': '-1.0', 'z': '0.21', 'yaw': '0.0'},   # on cafe floor dock resting against west wall (floor slab top = 0.19m)
-    'playground': {'x': '-10.57', 'y': '-5.0', 'z': '0.02', 'yaw': '0.0'},   # playground home dock resting against west wall (dock x=-10.75 -> robot x=-10.57, identical to cafe spacing)
+    'playground': {'x': '-1.64', 'y': '0.0', 'z': '0.02', 'yaw': '0.0'},   # playground home dock resting against west wall (dock x=-1.82 -> robot x=-1.64, 0.18m spacing)
 }
 
 
@@ -94,14 +94,22 @@ def _setup(context, *args, **kwargs):
         str(Path(__file__).resolve().parent.parent / 'plugins'),
     ]
 
+    headless = LaunchConfiguration('headless').perform(context).strip().lower() in ('true', '1')
+    gz_args = f'-s -r -v 1 {world_path}' if headless else f'-r -v 1 {world_path}'
+
     return [
         LogInfo(msg=[
             f'Launching world={world_name} spawn=({x}, {y}, {z}) '
             f'rviz={LaunchConfiguration("use_rviz").perform(context)} '
+            f'headless={headless} '
             f'file={world_path}'
         ]),
         AppendEnvironmentVariable(
             'GZ_SIM_RESOURCE_PATH',
+            os.pathsep.join(resource_paths),
+        ),
+        AppendEnvironmentVariable(
+            'SDF_PATH',
             os.pathsep.join(resource_paths),
         ),
         AppendEnvironmentVariable(
@@ -117,7 +125,7 @@ def _setup(context, *args, **kwargs):
                 os.path.join(pkg_ros_gz_sim, 'launch', 'gz_sim.launch.py')
             ),
             launch_arguments={
-                'gz_args': f'-r -v 1 {world_path}',
+                'gz_args': gz_args,
             }.items(),
         ),
         Node(
@@ -211,6 +219,11 @@ def generate_launch_description():
             default_value='false',
             description='Launch Gazebo companion RViz (default: false). '
                         'Use use_rviz:=true to enable.',
+        ),
+        DeclareLaunchArgument(
+            'headless',
+            default_value='false',
+            description='Run Gazebo simulation headless (-s) without GUI',
         ),
         DeclareLaunchArgument('x', default_value=''),
         DeclareLaunchArgument('y', default_value=''),

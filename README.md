@@ -381,15 +381,26 @@ ros2 launch navpromini_navigation navigation.launch.py map_name:=playground use_
 # Terminal 3 (Manipulation):
 ros2 launch navpromini_manipulation manipulation.launch.py use_sim_time:=true
 
-# 3. Trigger tasks via CLI client
-# Full Mobile Pick-and-Place (undock -> pick red cube -> place red tray -> return to dock):
-ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target red_cube --destination red_tray
+# 3. Trigger tasks via Example Mission or CLI client
+# One-Command Mission (Adapted from turtlebot3-lime-isaac-sim with photorealistic YCB models):
+# Default: Undock -> Pick Banana -> Place into Fruit Bowl -> Return to Dock & engage contacts
+ros2 run navpromini_manipulation mission
 
-# Sort green cylinder into blue tray:
-ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target green_cylinder --destination blue_tray
+# Or pick another target:
+ros2 run navpromini_manipulation mission --target apple --destination bowl
+ros2 run navpromini_manipulation mission --target banana2 --destination bowl
 
-# Arm poses:
+# Or via CLI client:
+# Full Mobile Pick-and-Place:
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target banana --destination bowl
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target apple --destination bowl
+
+# Pick only:
+ros2 run navpromini_manipulation manipulation_client --action pick --target banana
+
+# Arm presets:
 ros2 run navpromini_manipulation manipulation_client --action home
+ros2 run navpromini_manipulation manipulation_client --action ready
 ```
 
 ---
@@ -504,26 +515,32 @@ ros2 run navpromini_mapping sdf_map_generator --world office
 
 ### B3) Mobile Manipulation & Pick-and-Place (`navpromini_manipulation`)
 
-Autonomous mobile manipulation combining base navigation and SO101 6-DOF arm control:
-- **Mobile Navigation**: Automatically undocks, traverses doorways, and navigates between the charging dock, pick workcell, and sorting trays (using Nav2 if running, or autonomous odometry waypoint tracking).
-- **Perception**: Uses the gripper wrist camera (`/arm/wrist_camera/image_raw`) to visually verify target object presence and color.
-- **Manipulation**: Reaches, grasps, lifts, carries in transit, and places into target trays.
+Autonomous mobile manipulation combining base navigation and SO101 6-DOF arm control (adapted from [turtlebot3-lime-isaac-sim](https://github.com/an-robotics/turtlebot3-lime-isaac-sim)):
+- **Authentic Lime Room & Photorealistic YCB Models**: 6m $\times$ 5m room with Pillar, Crate, Divider, and authentic textured 3D YCB models (`banana`, `bowl`, `mug`, `mustard_bottle`, plus secondary `target_cube_red` and `tray_red`).
+- **Mobile Navigation**: Automatically undocks from West wall dock ($x = -1.82\text{m}$, docked robot $x = -1.64\text{m}$), navigates between staging, pick locations, and sorting receptacles (using Nav2 if running, or autonomous odometry waypoint tracking).
+- **Perception**: Integrated gripper wrist camera (`/arm/wrist_camera/image_raw`) pitched $-90^\circ$ directly at the gripper jaws and floor workspace to visually verify target object presence and color.
+- **Orientation & Grasping**: Top-down floor grasp with gripper finger span aligned horizontally across objects (`wrist_roll = -1.571 rad`).
+- **Dual Grasp Verification**: Verifies physical resistance on gripper `/joint_states` and checks the wrist camera image for target color after lifting.
+- **Autonomous Docking Return**: Reverses from staging position straight into the charging contacts at `x = -1.64m` with lateral closed-loop stabilization holding `y = 0.0m` and `yaw = 0.0 rad`.
 
 ```bash
 # Terminal 1: Launch Playground Arena with Mobile Manipulator (Arm + Wrist Camera)
 ros2 launch navpromini_gazebo gazebo.launch.py world_name:=playground use_arm:=true use_rviz:=true
 
-# Terminal 2: Start Mobile Manipulation Executive
-ros2 launch navpromini_manipulation manipulation.launch.py use_sim_time:=true
+# Terminal 2: Start Mobile Manipulation Executive (with Nav2)
+ros2 launch navpromini_manipulation manipulation.launch.py use_sim_time:=true start_navigation:=true
 
-# Terminal 3: Command End-to-End Task (Drives from dock -> picks red cube -> drives to red tray -> deposits -> returns home):
-ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target red_cube --destination red_tray
+# Terminal 3: Run Example Mission (Undocks -> Picks Banana -> Places into Fruit Bowl -> Returns and docks):
+ros2 run navpromini_manipulation mission
 
-# Or other targets & trays:
-ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target green_cylinder --destination blue_tray
-ros2 run navpromini_manipulation manipulation_client --action pick --target red_cube
-ros2 run navpromini_manipulation manipulation_client --action place --destination red_tray
-ros2 run navpromini_manipulation manipulation_client --action inspect --target red_cube
+# Or pick Red Apple into Fruit Bowl:
+ros2 run navpromini_manipulation mission --target apple --destination bowl
+
+# Or via CLI client:
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target banana --destination bowl
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target apple --destination bowl
+ros2 run navpromini_manipulation manipulation_client --action pick --target apple
+ros2 run navpromini_manipulation manipulation_client --action place --destination bowl
 ros2 run navpromini_manipulation manipulation_client --action home
 ```
 

@@ -896,14 +896,14 @@
   </gazebo>
   <!-- Gripper grasping friction and contact properties -->
   <gazebo reference="gripper_link">
-    <mu1>1.2</mu1>
-    <mu2>1.2</mu2>
+    <mu1>2.5</mu1>
+    <mu2>2.5</mu2>
     <kp>1000000.0</kp>
     <kd>1.0</kd>
   </gazebo>
   <gazebo reference="moving_jaw_so101_v1_link">
-    <mu1>1.2</mu1>
-    <mu2>1.2</mu2>
+    <mu1>2.5</mu1>
+    <mu2>2.5</mu2>
     <kp>1000000.0</kp>
     <kd>1.0</kd>
   </gazebo>

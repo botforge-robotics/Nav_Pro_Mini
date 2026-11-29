@@ -60,14 +60,16 @@
     <!-- Standard ROS REP-103 Camera Optical Frame (Z forward, X right, Y down) -->
     <link name="wrist_camera_optical_frame"/>
     <joint name="wrist_camera_optical_joint" type="fixed">
-      <origin xyz="0 0 0" rpy="-1.5707963 0 -1.5707963"/>
+      <origin xyz="0 0 0.035" rpy="-1.5707963 0 -1.5707963"/>
       <parent link="wrist_camera_link"/>
       <child link="wrist_camera_optical_frame"/>
     </joint>
 
     <!-- Gazebo Sim Sensor: SO101 Wrist Camera on Gripper -->
+    <!-- Positioned 35mm along +Z to clear STL casing geometry; pitched -90 deg so Gazebo camera +X aligns with lens +Z facing the gripper grasp zone -->
     <gazebo reference="wrist_camera_link">
       <sensor name="so101_wrist_camera" type="camera">
+        <pose>0 0 0.035 0 -1.5707963 0</pose>
         <always_on>true</always_on>
         <visualize>true</visualize>
         <update_rate>30.0</update_rate>
@@ -82,7 +84,7 @@
             <format>R8G8B8</format>
           </image>
           <clip>
-            <near>0.02</near>
+            <near>0.01</near>
             <far>5.0</far>
           </clip>
         </camera>

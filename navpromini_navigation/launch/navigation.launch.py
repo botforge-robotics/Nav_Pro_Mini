@@ -42,7 +42,7 @@ DEFAULT_INITIAL_POSES = {
     'cafe': {'x': '-4.67', 'y': '-1.0', 'yaw': '0.0'},
     'office': {'x': '-0.52', 'y': '-6.5', 'yaw': '0.0'},
     'empty': {'x': '-0.52', 'y': '0.0', 'yaw': '0.0'},
-    'playground': {'x': '-10.57', 'y': '-5.0', 'yaw': '0.0'},
+    'playground': {'x': '-1.64', 'y': '0.0', 'yaw': '0.0'},
     't202': {'x': '-0.13', 'y': '0.0', 'yaw': '0.0'},
 }
 
@@ -50,7 +50,7 @@ DEFAULT_DOCK_POSES = {
     'cafe': {'x': '-4.85', 'y': '-1.0', 'yaw': '0.0'},
     'office': {'x': '-0.7', 'y': '-6.5', 'yaw': '0.0'},
     'empty': {'x': '-0.7', 'y': '0.0', 'yaw': '0.0'},
-    'playground': {'x': '-10.75', 'y': '-5.0', 'yaw': '0.0'},
+    'playground': {'x': '-1.82', 'y': '0.0', 'yaw': '0.0'},
 }
 
 
@@ -117,14 +117,30 @@ def _setup(context, *args, **kwargs):
         param_rewrites['amcl.ros__parameters.initial_pose.yaw'] = str(init_yaw)
         param_rewrites['amcl.ros__parameters.set_initial_pose'] = 'true'
 
-    if param_rewrites:
-        configured_params = RewrittenYaml(
-            source_file=params_file,
-            param_rewrites=param_rewrites,
-            convert_types=True,
+    # Dynamically resolve default_nav_to_pose_bt_xml to prevent hardcoded path failures
+    bt_xml_path = os.path.join(pkg, 'config', 'navigate_w_recovery_no_spin.xml')
+    if not os.path.isfile(bt_xml_path):
+        bt_xml_path = os.path.join(
+            bringup_dir,
+            'behavior_trees',
+            'navigate_to_pose_w_replanning_and_recovery.xml',
         )
-    else:
-        configured_params = params_file
+    param_rewrites['default_nav_to_pose_bt_xml'] = bt_xml_path
+    param_rewrites['bt_navigator.ros__parameters.default_nav_to_pose_bt_xml'] = bt_xml_path
+
+    # Disable keepout_filter in global_costmap if no filter mask exists for this map
+    keepout_mask = os.path.join(MAPS_DIR, f'{map_base}_keepout.yaml')
+    if not os.path.isfile(keepout_mask):
+        param_rewrites['global_costmap.global_costmap.ros__parameters.keepout_filter.enabled'] = 'false'
+
+    # Route collision monitor output to /cmd_vel so DiffDrive receives navigation commands
+    param_rewrites['collision_monitor.ros__parameters.cmd_vel_out_topic'] = 'cmd_vel'
+
+    configured_params = RewrittenYaml(
+        source_file=params_file,
+        param_rewrites=param_rewrites,
+        convert_types=True,
+    )
 
     bringup = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(

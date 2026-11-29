@@ -23,10 +23,10 @@ def main(args=None):
     parser.add_argument('--action', type=str, default='pick_and_place',
                         choices=['pick', 'place', 'pick_and_place', 'home', 'ready', 'stow', 'inspect'],
                         help='Manipulation action to execute')
-    parser.add_argument('--target', type=str, default='red_cube',
-                        help='Target object name (e.g. red_cube, green_cylinder, blue_box, yellow_cylinder)')
-    parser.add_argument('--destination', type=str, default='red_tray',
-                        help='Destination tray name (e.g. red_tray, blue_tray)')
+    parser.add_argument('--target', type=str, default='banana',
+                        help='Target object name (e.g. banana, apple, mug, bottle, banana2, banana3)')
+    parser.add_argument('--destination', type=str, default='bowl',
+                        help='Destination tray name (e.g. bowl, red_tray)')
 
     parsed, unknown = parser.parse_known_args()
 
@@ -34,8 +34,12 @@ def main(args=None):
     node = Node('manipulation_client_cli')
     pub = node.create_publisher(String, '/manipulation/command', 10)
 
-    # Allow publisher to establish connection
-    time.sleep(0.5)
+    # Allow publisher to establish connection while spinning DDS discovery
+    wait_start = time.time()
+    while rclpy.ok() and pub.get_subscription_count() == 0:
+        rclpy.spin_once(node, timeout_sec=0.05)
+        if time.time() - wait_start > 3.0:
+            break
 
     if parsed.action in ('home', 'ready', 'stow', 'inspect'):
         cmd_str = parsed.action
