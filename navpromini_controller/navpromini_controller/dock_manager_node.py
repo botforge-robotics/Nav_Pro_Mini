@@ -163,6 +163,7 @@ class DockManagerNode(Node):
         self._docked_state_known = start_docked
         self._status = 'docked' if start_docked else 'undocked'
         self._in_dock_zone: bool = False
+        self._robot_mode: str = 'idle'
         self._last_teleop_warn_time: float = 0.0
         self._tag: Optional[list] = None
         self._tag_stamp = 0.0
@@ -197,6 +198,9 @@ class DockManagerNode(Node):
                                  self._on_amcl_pose, _SENSOR_QOS, callback_group=cb)
         self.create_subscription(Twist, 'cmd_vel_teleop',
                                  self._on_teleop_cmd, 10, callback_group=cb)
+        self.create_subscription(String, 'robot_mode',
+                                 self._on_robot_mode, _LATCHED_QOS,
+                                 callback_group=cb)
 
         self._camera_client = self.create_client(
             SetBool, 'camera/set_active', callback_group=cb)
@@ -285,6 +289,14 @@ class DockManagerNode(Node):
         elif in_zone:
             # Refresh lock while in dock zone so twist_mux timeout: 1.0 does not expire
             self._dock_zone_lock_pub.publish(Bool(data=True))
+
+    def _on_robot_mode(self, msg: String) -> None:
+        self._robot_mode = msg.data
+        if self._robot_mode == 'mapping' and self._in_dock_zone:
+            self._in_dock_zone = False
+            self._dock_zone_lock_pub.publish(Bool(data=False))
+            self._in_dock_zone_pub.publish(Bool(data=False))
+            self.get_logger().info('Mapping mode active: dock zone teleop lock released.')
 
     def _on_teleop_cmd(self, msg: Twist) -> None:
         if self._is_in_dock_zone():
@@ -447,6 +459,11 @@ class DockManagerNode(Node):
         and spanning symmetrically left and right by the standoff distance).
         Any manual teleop is blocked within this zone to prevent disturbing the dock.
         Once undocked, manual teleop is unlocked so the operator can drive or relocalize."""
+        # 0. Mapping/SLAM mode never locks teleop: operator must be able to drive
+        # off the dock and around the site to scan a new map.
+        if self._robot_mode == 'mapping':
+            return False
+
         # 1. Ground truth electrical contact:
         if self._charging():
             return True

@@ -355,6 +355,7 @@ class RosBridge(Node):
 
 
     def publish_mode(self, mode_name: str, map_name: str | None = None) -> None:
+        self._put('mode', mode_name)
         try:
             msg = String()
             msg.data = mode_name
