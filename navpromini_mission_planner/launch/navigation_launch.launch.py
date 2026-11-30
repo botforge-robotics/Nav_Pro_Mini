@@ -190,13 +190,13 @@ def launch_setup(context, *args, **kwargs):
             print(f"[navigation_launch] Preloading RouteServer graph: {roadnet_geojson}")
 
         if motion_settings:
-            max_lin = float(motion_settings.get('max_linear_speed', 0.35))
-            min_lin = float(motion_settings.get('min_linear_speed', 0.05))
-            max_ang = float(motion_settings.get('max_angular_speed', 0.30))
-            min_ang = float(motion_settings.get('min_angular_speed', 0.10))
-            acc_lin = float(motion_settings.get('linear_accel', 0.09))
-            dec_lin = float(motion_settings.get('linear_decel', -0.18))
-            acc_ang = float(motion_settings.get('angular_accel', 0.50))
+            max_lin = float(motion_settings.get('max_linear_speed', 0.25))
+            min_lin = float(motion_settings.get('min_linear_speed', 0.10))
+            max_ang = float(motion_settings.get('max_angular_speed', 0.50))
+            min_ang = float(motion_settings.get('min_angular_speed', 0.12))
+            acc_lin = float(motion_settings.get('linear_accel', 0.156))
+            dec_lin = float(motion_settings.get('linear_decel', -0.208))
+            acc_ang = float(motion_settings.get('angular_accel', 1.25))
             dec_ang = -1.0 * abs(acc_ang) * 1.4
 
             cs_params = yaml_data.setdefault('controller_server', {}).setdefault('ros__parameters', {})

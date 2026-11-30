@@ -93,16 +93,16 @@ controller_server:
 
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      desired_linear_vel: 0.35
+      desired_linear_vel: 0.25
       lookahead_dist: 0.28
       min_lookahead_dist: 0.15
       max_lookahead_dist: 0.45
       lookahead_time: 1.0
       use_velocity_scaled_lookahead_dist: true
       use_rotate_to_heading: true
-      rotate_to_heading_angular_vel: 0.65
+      rotate_to_heading_angular_vel: 0.50
       rotate_to_heading_min_angle: 0.85
-      max_angular_accel: 1.62
+      max_angular_accel: 1.25
       use_approach_linear_velocity_scaling: true
       approach_velocity_scaling_dist: 0.30
       min_approach_linear_velocity: 0.12
@@ -375,10 +375,10 @@ velocity_smoother:
     stamp_smoothed_velocity_with_smoothing_time: False
     scale_velocities: True
     feedback: "OPEN_LOOP"
-    max_velocity: [0.40, 0.0, 0.70]
-    min_velocity: [-0.10, 0.0, -0.70]
-    max_accel: [0.30, 0.0, 1.50]
-    max_decel: [-0.35, 0.0, -1.80]
+    max_velocity: [0.25, 0.0, 0.50]
+    min_velocity: [-0.10, 0.0, -0.50]
+    max_accel: [0.156, 0.0, 1.25]
+    max_decel: [-0.208, 0.0, -1.75]
     odom_topic: "odom"
     odom_duration: 0.15
     # deadband_velocity suppresses micro-commands inside the motor dead zone,

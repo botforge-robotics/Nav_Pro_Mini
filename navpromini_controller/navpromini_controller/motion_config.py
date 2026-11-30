@@ -21,13 +21,13 @@ from typing import Any, Dict, Optional
 
 # Finalized default values established through testing & calibration
 DEFAULT_MOTION_SETTINGS: Dict[str, float] = {
-    'max_linear_speed': 0.35,     # m/s (Autonomous cruising speed ceiling)
-    'min_linear_speed': 0.12,     # m/s (Approach speed near goal tolerance, eliminates crawling)
-    'max_angular_speed': 0.65,    # rad/s (~37.2 deg/s, brisk, crisp heading alignment)
-    'min_angular_speed': 0.15,    # rad/s (~8.6 deg/s)
-    'linear_accel': 0.250,        # m/s^2 (Auto-computed: max_linear_speed / 1.6, responsive acceleration)
-    'linear_decel': -0.333,       # m/s^2 (Auto-computed: -max_linear_speed / 1.2, smooth firm stopping)
-    'angular_accel': 1.63,        # rad/s^2 (Auto-computed: max_angular_speed * 2.5, brisk rotation)
+    'max_linear_speed': 0.25,     # m/s (Autonomous cruising speed ceiling)
+    'min_linear_speed': 0.10,     # m/s (Approach speed near goal tolerance, eliminates crawling)
+    'max_angular_speed': 0.50,    # rad/s (~28.6 deg/s, brisk, crisp heading alignment)
+    'min_angular_speed': 0.12,    # rad/s (~6.9 deg/s)
+    'linear_accel': 0.156,        # m/s^2 (Auto-computed: max_linear_speed / 1.6, responsive acceleration)
+    'linear_decel': -0.208,       # m/s^2 (Auto-computed: -max_linear_speed / 1.2, smooth firm stopping)
+    'angular_accel': 1.25,        # rad/s^2 (Auto-computed: max_angular_speed * 2.5, brisk rotation)
     'undock_speed': 0.15,         # m/s (Undock roll-off speed)
     'dock_speed': 0.13,           # m/s (Dock visual servo approach speed)
 }
@@ -334,8 +334,21 @@ def set_current_as_default_motion_settings() -> Dict[str, float]:
 
 
 def restore_default_motion_settings() -> Dict[str, float]:
-    """Revert the robot SQLite database to the default motion settings."""
-    defaults = get_default_motion_settings()
+    """Revert the robot SQLite database to the factory default motion settings."""
+    db_path = get_db_path()
+    if db_path.exists():
+        try:
+            conn = sqlite3.connect(str(db_path), timeout=5.0)
+            with conn:
+                conn.execute(
+                    'CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
+                )
+                conn.execute('DELETE FROM kv WHERE key = ?', ('motion_defaults',))
+            conn.close()
+        except Exception as exc:
+            print(f"[motion_config] Warning clearing motion_defaults ({db_path}): {exc}")
+
+    defaults = dict(DEFAULT_MOTION_SETTINGS)
     return save_motion_settings(defaults)
 
 
@@ -343,13 +356,13 @@ def get_nav2_param_rewrites(settings: Optional[Dict[str, float]] = None) -> Dict
     """Generate Nav2 RewrittenYaml parameters from dynamic motion settings."""
     cfg = settings or get_motion_settings()
 
-    max_lin = float(cfg.get('max_linear_speed', 0.35))
-    min_lin = float(cfg.get('min_linear_speed', 0.05))
-    max_ang = float(cfg.get('max_angular_speed', 0.30))
-    min_ang = float(cfg.get('min_angular_speed', 0.10))
-    acc_lin = float(cfg.get('linear_accel', 0.050))
-    dec_lin = float(cfg.get('linear_decel', -0.117))
-    acc_ang = float(cfg.get('angular_accel', 0.50))
+    max_lin = float(cfg.get('max_linear_speed', 0.25))
+    min_lin = float(cfg.get('min_linear_speed', 0.10))
+    max_ang = float(cfg.get('max_angular_speed', 0.50))
+    min_ang = float(cfg.get('min_angular_speed', 0.12))
+    acc_lin = float(cfg.get('linear_accel', 0.156))
+    dec_lin = float(cfg.get('linear_decel', -0.208))
+    acc_ang = float(cfg.get('angular_accel', 1.25))
     dec_ang = -1.0 * abs(acc_ang) * 1.4
 
     return {
