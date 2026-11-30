@@ -793,10 +793,21 @@ def apply_timezone(tz: str) -> None:
 
 def maybe_restart_robot_units() -> None:
     time.sleep(2.0)
-    _run(['systemctl', 'stop', 'navpro-provision'], check=False)
-    for unit in ('navpro-robot', 'navpro-display', 'navpro-sdk', 'navpro-mission-planner'):
+    _run(['systemctl', 'stop', '--no-block', 'navpro-provision'], check=False)
+    for unit in (
+        'navpro-robot',
+        'navpro-display',
+        'navpro-sdk',
+        'navpro-mission-planner',
+        'reeman-wrapper',
+    ):
         _run(['systemctl', 'start', unit], check=False)
         _run(['systemctl', 'restart', unit], check=False)
+
+
+def _delayed_exit() -> None:
+    time.sleep(3.0)
+    os._exit(0)
 
 
 class PortalState:
@@ -896,7 +907,51 @@ def make_handler(state: PortalState):  # noqa: ANN201
         def _render_status(self) -> None:
             self._send_html(200, STATUS_HTML.format(css=SHELL_CSS))
 
+        def _proxy_reeman(self) -> bool:
+            path = self.path
+            if not path.startswith('/reeman/'):
+                return False
+            import urllib.error
+            import urllib.request
+            url = f'http://127.0.0.1:8080{path}'
+            headers = {
+                k: v for k, v in self.headers.items()
+                if k.lower() not in ('host', 'content-length')
+            }
+            data = None
+            if self.command == 'POST':
+                length = int(self.headers.get('Content-Length', '0') or 0)
+                if length > 0:
+                    data = self.rfile.read(length)
+            req = urllib.request.Request(url, data=data, headers=headers, method=self.command)
+            try:
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    resp_data = resp.read()
+                    self.send_response(resp.status)
+                    for k, v in resp.getheaders():
+                        if k.lower() not in ('transfer-encoding', 'content-length'):
+                            self.send_header(k, v)
+                    self.send_header('Content-Length', str(len(resp_data)))
+                    self.end_headers()
+                    self.wfile.write(resp_data)
+                    return True
+            except urllib.error.HTTPError as exc:
+                resp_data = exc.read()
+                self.send_response(exc.code)
+                for k, v in exc.headers.items():
+                    if k.lower() not in ('transfer-encoding', 'content-length'):
+                        self.send_header(k, v)
+                self.send_header('Content-Length', str(len(resp_data)))
+                self.end_headers()
+                self.wfile.write(resp_data)
+                return True
+            except Exception as exc:
+                self._send_json(502, {'error': f'Reeman wrapper unavailable: {exc}'})
+                return True
+
         def do_GET(self) -> None:  # noqa: N802
+            if self._proxy_reeman():
+                return
             path = self.path.split('?', 1)[0]
             if path in (
                 '/generate_204', '/hotspot-detect.html', '/ncsi.txt',
@@ -938,6 +993,8 @@ def make_handler(state: PortalState):  # noqa: ANN201
             self._render_form()
 
         def do_POST(self) -> None:  # noqa: N802
+            if self._proxy_reeman():
+                return
             path = self.path.split('?', 1)[0]
             if path not in ('/save', '/'):
                 self._send_html(404, '<h1>Not found</h1>')
@@ -1004,6 +1061,7 @@ def make_handler(state: PortalState):  # noqa: ANN201
                         done=True,
                         error='',
                     )
+                    threading.Thread(target=_delayed_exit, daemon=True).start()
                     maybe_restart_robot_units()
                 except Exception as exc:  # noqa: BLE001
                     write_display_hint('error', robot_name)
