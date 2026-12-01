@@ -203,18 +203,18 @@ def launch_setup(context, *args, **kwargs):
             cs_params['controller_frequency'] = 15.0
 
             gc = cs_params.setdefault('general_goal_checker', {})
-            gc['xy_goal_tolerance'] = 0.12
+            gc['xy_goal_tolerance'] = 0.05
             gc['yaw_goal_tolerance'] = 0.25
 
             fp = cs_params.setdefault('FollowPath', {})
             fp['desired_linear_vel'] = max_lin
-            fp['approach_velocity_scaling_dist'] = 0.30
-            fp['min_approach_linear_velocity'] = 0.12
+            fp['approach_velocity_scaling_dist'] = 0.35
+            fp['min_approach_linear_velocity'] = 0.08
             fp['rotate_to_heading_angular_vel'] = max_ang
             fp['max_angular_accel'] = acc_ang
             fp['rotate_to_heading_min_angle'] = 0.85
             fp['lookahead_dist'] = 0.28
-            fp['min_lookahead_dist'] = 0.20
+            fp['min_lookahead_dist'] = 0.15
             fp['max_lookahead_dist'] = 0.45
             fp['lookahead_time'] = 1.0
             fp['use_fixed_curvature_lookahead'] = True
