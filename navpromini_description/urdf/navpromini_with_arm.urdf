@@ -1354,7 +1354,7 @@
     </inertial>
   </link>
   <joint name="imu_joint" type="fixed">
-    <origin rpy="0 0 0" xyz="0.0 0.0 0.01"/>
+    <origin rpy="0 0 0" xyz="0.0 0.0 -0.01"/>
     <parent link="cheeseplate"/>
     <child link="imu_link"/>
   </joint>
