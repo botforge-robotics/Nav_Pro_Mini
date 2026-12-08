@@ -197,7 +197,7 @@ def generate_launch_description():
             default_value='/dev/ttyAMA0',
             description='Pi 5 GPIO UART to ESP32 (Waveshare). Pi 4: /dev/serial0',
         ),
-        DeclareLaunchArgument('microros_baud', default_value='115200'),
+        DeclareLaunchArgument('microros_baud', default_value='921600'),
         DeclareLaunchArgument(
             'lidar_port',
             default_value='/dev/rplidar',

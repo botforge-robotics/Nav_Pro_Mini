@@ -51,6 +51,6 @@ def generate_launch_description():
             description='Pi 5 GPIO UART to ESP32 (Waveshare stacked board). '
                         'Pi 4 often uses /dev/serial0.',
         ),
-        DeclareLaunchArgument('baudrate', default_value='115200'),
+        DeclareLaunchArgument('baudrate', default_value='921600'),
         OpaqueFunction(function=_setup),
     ])
