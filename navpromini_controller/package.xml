@@ -13,6 +13,7 @@
   <depend>rclpy</depend>
 
   <depend>navpromini_description</depend>
+  <depend>navpromini_imu_interfaces</depend>
   <depend>navpromini_mapping</depend>
   <depend>navpromini_navigation</depend>
   <depend>rplidar_ros</depend>

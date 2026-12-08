@@ -55,7 +55,7 @@ from rclpy.qos import (
     QoSReliabilityPolicy,
 )
 from sensor_msgs.msg import BatteryState, CompressedImage, Imu, LaserScan
-from std_msgs.msg import Bool, Float32, Float32MultiArray, String
+from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, String
 from std_srvs.srv import Empty, Trigger
 
 from navpromini_launch_manager_interfaces.srv import (
@@ -134,6 +134,9 @@ class RosBridge(Node):
         self.create_subscription(String, 'battery/info', self._on_battery_info, 10,
                                  callback_group=cb)
         self.create_subscription(Imu, 'imu', self._on_imu, SENSOR_QOS, callback_group=cb)
+        self.create_subscription(Float64, 'imu/heading', self._on_compass_heading,
+                                 SENSOR_QOS, callback_group=cb)
+        self._mapping_compass_yaw: Optional[float] = None
         self.create_subscription(LaserScan, 'scan', self._on_scan, SENSOR_QOS,
                                  callback_group=cb)
         self.create_subscription(Float32, 'system/cpu_temperature', self._on_cpu_temp, 10,
@@ -472,6 +475,21 @@ class RosBridge(Node):
             self._put('battery_info', json.loads(m.data))
         except (ValueError, TypeError):
             pass
+
+    def _on_compass_heading(self, m: Float64) -> None:
+        self._put('compass_heading', float(m.data))
+
+    def get_compass_heading(self, max_age_sec: float = 5.0) -> Optional[float]:
+        val, age = self.get_with_age('compass_heading')
+        if val is not None and age is not None and age <= max_age_sec:
+            return float(val)
+        return None
+
+    def set_mapping_compass_yaw(self, yaw: Optional[float]) -> None:
+        self._mapping_compass_yaw = yaw
+
+    def get_mapping_compass_yaw(self) -> Optional[float]:
+        return self._mapping_compass_yaw
 
     def _on_imu(self, m: Imu) -> None:
         self._put('imu', {

@@ -1,0 +1,15 @@
+navpromini_imu_fusion:
+  ros__parameters:
+    raw_imu_topic: imu/raw
+    raw_mag_topic: imu/mag
+    fused_imu_topic: imu
+    heading_topic: imu/heading
+    calibrated_mag_topic: imu/mag_calibrated
+    cmd_vel_topic: cmd_vel
+    imu_frame_id: imu_link
+    madgwick_beta: 0.04
+    magnetic_declination_rad: 0.0
+    compass_offset_rad: 0.0
+    # Remap BNO055 board axes to ROS REP-103 (X forward, Y left, Z up)
+    axis_map: [0, 1, 2]
+    axis_sign: [1.0, 1.0, 1.0]

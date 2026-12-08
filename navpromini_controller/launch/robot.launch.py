@@ -50,6 +50,7 @@ def generate_launch_description():
     start_lidar = LaunchConfiguration('start_lidar')
     start_scan_filter = LaunchConfiguration('start_scan_filter')
     start_odom = LaunchConfiguration('start_odom')
+    start_imu_fusion = LaunchConfiguration('start_imu_fusion')
     start_ekf = LaunchConfiguration('start_ekf')
     start_battery = LaunchConfiguration('start_battery')
     start_slam = LaunchConfiguration('start_slam')
@@ -105,6 +106,14 @@ def generate_launch_description():
         ),
         launch_arguments={'use_sim_time': use_sim_time}.items(),
         condition=IfCondition(start_ekf),
+    )
+
+    imu_fusion = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg, 'launch', 'imu_fusion.launch.py')
+        ),
+        launch_arguments={'use_sim_time': use_sim_time}.items(),
+        condition=IfCondition(start_imu_fusion),
     )
 
     battery = IncludeLaunchDescription(
@@ -217,6 +226,11 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('start_odom', default_value='true'),
         DeclareLaunchArgument(
+            'start_imu_fusion',
+            default_value='true',
+            description='Run 9-DOF BNO055 IMU fusion & calibration action server on Pi',
+        ),
+        DeclareLaunchArgument(
             'start_ekf',
             default_value='false',
             description=(
@@ -276,6 +290,7 @@ def generate_launch_description():
         lidar,
         scan_filter,
         odom,
+        imu_fusion,
         ekf,
         battery,
         system_monitor,

@@ -719,6 +719,19 @@ def connect_site_wifi(ssid: str, password: str) -> None:
             return
 
 
+def _get_wlan_ip(iface: str) -> str:
+    r = _run(['ip', '-4', '-o', 'addr', 'show', 'dev', iface], check=False)
+    if r.returncode != 0:
+        return ''
+    for line in (r.stdout or '').splitlines():
+        parts = line.split()
+        if 'inet' in parts:
+            idx = parts.index('inet')
+            if idx + 1 < len(parts):
+                return parts[idx + 1].split('/', 1)[0]
+    return ''
+
+
 def apply_country_code(cc: str) -> None:
     """Sets the Wi-Fi regulatory domain (country code, e.g. 'IN', 'US', 'GB').
 

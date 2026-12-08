@@ -31,6 +31,7 @@ setup(
             'dock_marker_node = navpromini_controller.dock_marker_node:main',
             'system_monitor_node = navpromini_controller.system_monitor_node:main',
             'app_data_store_node = navpromini_controller.app_data_store_node:main',
+            'imu_fusion_node = navpromini_controller.imu_fusion_node:main',
         ],
     },
 )

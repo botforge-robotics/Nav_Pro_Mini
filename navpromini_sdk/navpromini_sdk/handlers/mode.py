@@ -405,6 +405,12 @@ async def switch_mode(opts: dict, bridge, mode: str, map_name: str | None) -> di
         bridge.emit_event('mode.changed', {'mode': mode, 'map': map_name})
         if mode == 'mapping':
             bridge.clear_dock_zone_lock()
+            compass_yaw = bridge.get_compass_heading()
+            bridge.set_mapping_compass_yaw(compass_yaw)
+            if compass_yaw is not None:
+                bridge.get_logger().info(
+                    f'Captured compass anchor yaw for mapping: {math.degrees(compass_yaw):.1f} deg'
+                )
         if mode == 'navigation':
             if map_name:
                 store = opts.get('store')
@@ -576,8 +582,18 @@ class FinishMappingHandler(BaseHandler):
             dx = float(dock_pose['x'])
             dy = float(dock_pose['y'])
             dth = float(dock_pose.get('theta', 0.0))
-            st_x = float(dock_pose.get('standoff_x', dx + 0.70 * math.cos(dth)))
-            st_y = float(dock_pose.get('standoff_y', dy + 0.70 * math.sin(dth)))
+            anchor_yaw = self.bridge.get_mapping_compass_yaw()
+            if anchor_yaw is not None and abs(anchor_yaw) > 0.01:
+                c, s = math.cos(anchor_yaw), math.sin(anchor_yaw)
+                dx, dy = c * dx - s * dy, s * dx + c * dy
+                dth = math.atan2(math.sin(dth + anchor_yaw), math.cos(dth + anchor_yaw))
+            st_x = dx + 0.70 * math.cos(dth)
+            st_y = dy + 0.70 * math.sin(dth)
+            if 'standoff_x' in dock_pose and 'standoff_y' in dock_pose and (
+                anchor_yaw is None or abs(anchor_yaw) <= 0.01
+            ):
+                st_x = float(dock_pose['standoff_x'])
+                st_y = float(dock_pose['standoff_y'])
             store.put_waypoint({'name': 'Charging Dock', 'type': 'dock', 'x': dx, 'y': dy, 'theta': dth}, name)
             store.put_waypoint({'name': 'Dock Standoff', 'type': 'dock', 'x': st_x, 'y': st_y, 'theta': dth}, name)
 

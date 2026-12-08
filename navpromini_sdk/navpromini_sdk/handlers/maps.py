@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import math
 import os
+import numpy as np
+import yaml
 from navpromini_launch_manager_interfaces.srv import DeleteMap, GetMapList, LaunchWithArgs
 
 from .base import ApiError, BaseHandler
@@ -56,6 +59,121 @@ def list_maps_from_disk() -> list[str]:
         except Exception:
             pass
     return sorted(list(found))
+
+
+def _read_pgm(path: str) -> tuple[int, int, int, np.ndarray]:
+    with open(path, 'rb') as f:
+        data = f.read()
+
+    idx = 0
+    tokens: list[bytes] = []
+    n = len(data)
+    while len(tokens) < 4 and idx < n:
+        ch = data[idx:idx + 1]
+        if ch in b' \t\r\n':
+            idx += 1
+        elif ch == b'#':
+            nl = data.find(b'\n', idx)
+            idx = n if nl < 0 else nl + 1
+        else:
+            end = idx
+            while end < n and data[end:end + 1] not in b' \t\r\n#':
+                end += 1
+            tokens.append(data[idx:end])
+            idx = end
+
+    magic = tokens[0]
+    w, h, maxval = int(tokens[1]), int(tokens[2]), int(tokens[3])
+    # Skip single whitespace byte after maxval in P5
+    if magic == b'P5':
+        if idx < n and data[idx:idx + 1] in b' \t\r\n':
+            idx += 1
+        arr = np.frombuffer(data[idx:idx + w * h], dtype=np.uint8).reshape((h, w)).copy()
+    elif magic == b'P2':
+        vals = [int(x) for x in data[idx:].split()[: w * h]]
+        arr = np.array(vals, dtype=np.uint8).reshape((h, w))
+    else:
+        raise ValueError(f'Unsupported PGM magic: {magic!r}')
+    return w, h, maxval, arr
+
+
+def _write_pgm(path: str, arr: np.ndarray, maxval: int = 255) -> None:
+    h, w = arr.shape
+    header = f'P5\n{w} {h}\n{maxval}\n'.encode('ascii')
+    with open(path, 'wb') as f:
+        f.write(header)
+        f.write(arr.astype(np.uint8).tobytes())
+
+
+def _align_map_to_compass(name: str, anchor_yaw: float) -> None:
+    """Rotate saved .pgm and update .yaml origin so every floor shares compass orientation."""
+    if abs(anchor_yaw) <= 0.01:
+        return
+
+    dirs = []
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        dirs.append(os.path.join(get_package_share_directory('navpromini_mapping'), 'maps'))
+    except Exception:
+        pass
+    dirs.extend([
+        '/home/navpromini/NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps',
+        '/home/navpromini/NavProMini_ws/src/navpromini_mapping/maps',
+    ])
+
+    yaml_path = None
+    for d in dirs:
+        cand = os.path.join(os.path.abspath(d), f'{name}.yaml')
+        if os.path.isfile(cand):
+            if yaml_path is None or os.path.getmtime(cand) > os.path.getmtime(yaml_path):
+                yaml_path = cand
+    if not yaml_path:
+        return
+
+    with open(yaml_path, 'r', encoding='utf-8') as f:
+        meta = yaml.safe_load(f) or {}
+
+    res = float(meta.get('resolution', 0.05))
+    origin = meta.get('origin', [0.0, 0.0, 0.0])
+    ox, oy = float(origin[0]), float(origin[1])
+    img_rel = str(meta.get('image', f'{name}.pgm'))
+    pgm_path = img_rel if os.path.isabs(img_rel) else os.path.join(os.path.dirname(yaml_path), img_rel)
+    if not os.path.isfile(pgm_path):
+        return
+
+    w, h, maxval, grid = _read_pgm(pgm_path)
+    c_th = math.cos(anchor_yaw)
+    s_th = math.sin(anchor_yaw)
+
+    # Rotate bounding box corners around world (0, 0)
+    corners_x = [ox, ox + w * res, ox, ox + w * res]
+    corners_y = [oy, oy, oy + h * res, oy + h * res]
+    rot_x = [c_th * x - s_th * y for x, y in zip(corners_x, corners_y)]
+    rot_y = [s_th * x + c_th * y for x, y in zip(corners_x, corners_y)]
+
+    min_x, max_x = min(rot_x), max(rot_x)
+    min_y, max_y = min(rot_y), max(rot_y)
+    new_w = max(1, int(math.ceil((max_x - min_x) / res)))
+    new_h = max(1, int(math.ceil((max_y - min_y) / res)))
+
+    r_out, c_out = np.indices((new_h, new_w), dtype=np.float64)
+    wx_p = min_x + (c_out + 0.5) * res
+    wy_p = min_y + (new_h - 1 - r_out + 0.5) * res
+
+    wx = c_th * wx_p + s_th * wy_p
+    wy = -s_th * wx_p + c_th * wy_p
+
+    c_in = np.floor((wx - ox) / res).astype(np.int32)
+    r_in = (h - 1 - np.floor((wy - oy) / res)).astype(np.int32)
+
+    out_grid = np.full((new_h, new_w), 205, dtype=np.uint8)
+    valid = (c_in >= 0) & (c_in < w) & (r_in >= 0) & (r_in < h)
+    out_grid[valid] = grid[r_in[valid], c_in[valid]]
+
+    _write_pgm(pgm_path, out_grid, maxval=maxval)
+    meta['origin'] = [round(min_x, 4), round(min_y, 4), 0.0]
+    with open(yaml_path, 'w', encoding='utf-8') as f:
+        yaml.safe_dump(meta, f, sort_keys=False)
 
 
 def _sync_map_files(name: str) -> None:
@@ -121,11 +239,25 @@ async def save_map(bridge, store, name: str, overwrite: bool) -> dict:
     already = 'already exist' in (resp.message or '').lower()
     if resp.success:
         _sync_map_files(name)
+        anchor_yaw = bridge.get_mapping_compass_yaw()
+        if anchor_yaw is not None:
+            try:
+                _align_map_to_compass(name, anchor_yaw)
+                _sync_map_files(name)
+            except Exception as exc:
+                bridge.get_logger().warn(f'Compass map alignment skipped: {exc}')
         bridge.emit_event('map.saved', {'name': name})
         return {'saved': True, 'name': name}
     if already and overwrite:
         # The save ran; only the "is this new?" check failed.
         _sync_map_files(name)
+        anchor_yaw = bridge.get_mapping_compass_yaw()
+        if anchor_yaw is not None:
+            try:
+                _align_map_to_compass(name, anchor_yaw)
+                _sync_map_files(name)
+            except Exception as exc:
+                bridge.get_logger().warn(f'Compass map alignment skipped: {exc}')
         bridge.emit_event('map.saved', {'name': name, 'overwritten': True})
         return {'saved': True, 'name': name, 'overwritten': True}
     if already:
