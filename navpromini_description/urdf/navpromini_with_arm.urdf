@@ -1338,8 +1338,15 @@
     <parent link="lidar"/>
     <child link="lidar_1"/>
   </joint>
-  <!-- IMU Link: QMI8658 + AK09918C on Waveshare General Driver (REP-103) -->
+  <!-- IMU Link: External Bosch BNO055 at center of top plate (REP-103) -->
   <link name="imu_link">
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <box size="0.026 0.020 0.004"/>
+      </geometry>
+      <material name="blue"/>
+    </visual>
     <inertial>
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <mass value="0.001"/>
@@ -1347,8 +1354,8 @@
     </inertial>
   </link>
   <joint name="imu_joint" type="fixed">
-    <origin rpy="0 0 0" xyz="0 0 0.08"/>
-    <parent link="base_link"/>
+    <origin rpy="0 0 0" xyz="0.0 0.0 0.01"/>
+    <parent link="cheeseplate"/>
     <child link="imu_link"/>
   </joint>
 </robot>
