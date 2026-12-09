@@ -103,8 +103,6 @@ class ImuFusionNode(Node):
         self._last_imu_time: Optional[float] = None
         self._latest_raw_mag: Optional[Tuple[float, float, float]] = None
         self._latest_cal_mag: Optional[Tuple[float, float, float]] = None
-        self._heading_sin_ema: Optional[float] = None
-        self._heading_cos_ema: Optional[float] = None
 
         # Calibration sample buffers (populated when calibration is active)
         self._capturing = False
@@ -212,32 +210,34 @@ class ImuFusionNode(Node):
             if abs(gyr_t[0]) < 0.003 and abs(gyr_t[1]) < 0.003 and abs(gyr_t[2]) < 0.003:
                 gyr_t = (0.0, 0.0, 0.0)
 
-            qw, qx, qy, qz = self._ahrs.update(gyr_t, acc_t, mag, dt)
+            # Reject severe local magnetic disturbances once calibrated (Earth field ~25-65 uT)
+            mag_for_ahrs = mag
+            if mag is not None and any(abs(v) > 1e-9 for v in self._calib.mag_hard_iron):
+                m_norm = math.sqrt(mag[0] * mag[0] + mag[1] * mag[1] + mag[2] * mag[2])
+                if m_norm < 15.0e-6 or m_norm > 120.0e-6:
+                    mag_for_ahrs = None
 
-            if mag is not None:
-                raw_yaw = tilt_compensated_heading(acc_t, mag, decl) + comp_off
-                raw_yaw = normalize_angle(raw_yaw)
-            else:
-                raw_yaw = quaternion_to_yaw((qw, qx, qy, qz))
+            qw, qx, qy, qz = self._ahrs.update(gyr_t, acc_t, mag_for_ahrs, dt)
 
-            alpha = 0.08
-            s_val = math.sin(raw_yaw)
-            c_val = math.cos(raw_yaw)
-            if self._heading_sin_ema is None or self._heading_cos_ema is None:
-                self._heading_sin_ema = s_val
-                self._heading_cos_ema = c_val
-            else:
-                self._heading_sin_ema = (1.0 - alpha) * self._heading_sin_ema + alpha * s_val
-                self._heading_cos_ema = (1.0 - alpha) * self._heading_cos_ema + alpha * c_val
-            compass_yaw = normalize_angle(math.atan2(self._heading_sin_ema, self._heading_cos_ema))
+            # Real-time gyro-driven, mag-anchored yaw:
+            # MadgwickAHRS is NWU (0=North, CCW+); convert to ROS ENU (0=East, +pi/2=North).
+            nwu_yaw = quaternion_to_yaw((qw, qx, qy, qz))
+            compass_yaw = normalize_angle(nwu_yaw + (math.pi * 0.5) + decl + comp_off)
+
+            # Rotate /imu orientation quaternion by +pi/2 around Z to match ROS ENU frame
+            c45 = 0.7071067811865476
+            ew = c45 * qw - c45 * qz
+            ex = c45 * qx - c45 * qy
+            ey = c45 * qy + c45 * qx
+            ez = c45 * qz + c45 * qw
 
         fused = Imu()
         fused.header.stamp = self.get_clock().now().to_msg()
         fused.header.frame_id = self._frame_id
-        fused.orientation.w = qw
-        fused.orientation.x = qx
-        fused.orientation.y = qy
-        fused.orientation.z = qz
+        fused.orientation.w = ew
+        fused.orientation.x = ex
+        fused.orientation.y = ey
+        fused.orientation.z = ez
         fused.orientation_covariance = [
             0.002, 0.0, 0.0,
             0.0, 0.002, 0.0,

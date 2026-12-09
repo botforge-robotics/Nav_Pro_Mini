@@ -109,6 +109,18 @@ def test_madgwick_9dof_convergence_and_heading():
     heading = tilt_compensated_heading(accel, mag_north_x)
     assert abs(heading - math.pi * 0.5) < 1e-4
 
+    # Robot facing East -> North is along +Y -> ENU yaw = 0.0
+    mag_east = (0.0, 45e-6, -20e-6)
+    assert abs(tilt_compensated_heading(accel, mag_east) - 0.0) < 1e-4
+
+    # Robot facing West -> North is along -Y -> ENU yaw = pi (or -pi)
+    mag_west = (0.0, -45e-6, -20e-6)
+    assert abs(abs(tilt_compensated_heading(accel, mag_west)) - math.pi) < 1e-4
+
+    # Robot facing South -> North is along -X -> ENU yaw = -pi/2
+    mag_south = (-45e-6, 0.0, -20e-6)
+    assert abs(tilt_compensated_heading(accel, mag_south) - (-math.pi * 0.5)) < 1e-4
+
     ahrs.reset_from_accel_mag(accel, mag_north_x)
     for _ in range(50):
         q = ahrs.update((0.0, 0.0, 0.0), accel, mag_north_x, 0.04)

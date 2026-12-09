@@ -108,7 +108,10 @@ class ImuCalibration:
         if "mag_hard_iron" in data and len(data["mag_hard_iron"]) == 3:
             cal.mag_hard_iron = [float(x) for x in data["mag_hard_iron"]]
         if "mag_soft_iron" in data and len(data["mag_soft_iron"]) == 3:
-            cal.mag_soft_iron = [[float(x) for x in row] for row in data["mag_soft_iron"]]
+            mat = [[float(x) for x in row] for row in data["mag_soft_iron"]]
+            arr = np.asarray(mat, dtype=np.float64)
+            if np.all(np.isfinite(arr)) and np.max(np.abs(arr)) <= 4.0 and np.linalg.det(arr) > 0.05:
+                cal.mag_soft_iron = mat
         if "magnetic_declination_rad" in data:
             cal.magnetic_declination_rad = float(data["magnetic_declination_rad"])
         if "compass_offset_rad" in data:
@@ -299,12 +302,25 @@ def calibrate_magnetometer_ellipsoid(
             r_mapped = float(np.median(np.linalg.norm(mapped, axis=1)))
             scale_2d = r_target / max(r_mapped, 1e-12)
             A_2d = scale_2d * sqrt_m
-            hard = [float(center_2d[0]), float(center_2d[1]), 0.0]
-            soft = [
-                [float(A_2d[0, 0]), float(A_2d[0, 1]), 0.0],
-                [float(A_2d[1, 0]), float(A_2d[1, 1]), 0.0],
-                [0.0, 0.0, 1.0],
-            ]
+            if np.max(np.abs(A_2d)) > 4.0 or (np.max(eigvals) / max(np.min(eigvals), 1e-18)) > 16.0:
+                cx = 0.5 * (np.max(x) + np.min(x))
+                cy = 0.5 * (np.max(y) + np.min(y))
+                rx = max(0.5 * ptp[0], 1e-6)
+                ry = max(0.5 * ptp[1], 1e-6)
+                r_avg = 0.5 * (rx + ry)
+                hard = [float(cx), float(cy), 0.0]
+                soft = [
+                    [float(r_avg / rx), 0.0, 0.0],
+                    [0.0, float(r_avg / ry), 0.0],
+                    [0.0, 0.0, 1.0],
+                ]
+            else:
+                hard = [float(center_2d[0]), float(center_2d[1]), 0.0]
+                soft = [
+                    [float(A_2d[0, 0]), float(A_2d[0, 1]), 0.0],
+                    [float(A_2d[1, 0]), float(A_2d[1, 1]), 0.0],
+                    [0.0, 0.0, 1.0],
+                ]
             _ = inv_sqrt
 
         cal_pts = (np.asarray(soft) @ (pts - np.asarray(hard)).T).T
@@ -363,6 +379,12 @@ def calibrate_magnetometer_ellipsoid(
         r_target = float(np.median(np.linalg.norm(centered, axis=1)))
         r_mapped = float(np.median(np.linalg.norm(mapped, axis=1)))
         soft = (r_target / max(r_mapped, 1e-12)) * sqrt_Q
+        if np.max(np.abs(soft)) > 4.0:
+            center = 0.5 * (np.max(pts, axis=0) + np.min(pts, axis=0))
+            half_spans = np.maximum(0.5 * ptp, 1e-6)
+            r_avg = float(np.mean(half_spans))
+            soft = np.diag(r_avg / half_spans)
+            hard = center
 
     cal_pts = (soft @ (pts - hard).T).T
     radii = np.linalg.norm(cal_pts, axis=1)
@@ -409,9 +431,12 @@ def tilt_compensated_heading(
     xh = mx * cos_p + my * sin_r * sin_p + mz * cos_r * sin_p
     yh = my * cos_r - mz * sin_r
 
-    # Magnetic heading clockwise from North -> ENU yaw CCW from East
-    heading_from_north = math.atan2(-yh, xh)
-    enu_yaw = (math.pi * 0.5) - heading_from_north + declination_rad
+    # Vector pointing to Magnetic North in robot frame (xh, yh).
+    # Rotating CCW from North shifts North's vector CW in body frame,
+    # so nwu_yaw = atan2(-yh, xh) is CCW-positive from North.
+    # Convert NWU yaw (0=North, pi/2=West) -> ENU yaw (0=East, pi/2=North):
+    nwu_yaw = math.atan2(-yh, xh)
+    enu_yaw = nwu_yaw + (math.pi * 0.5) + declination_rad
     return normalize_angle(enu_yaw)
 
 
