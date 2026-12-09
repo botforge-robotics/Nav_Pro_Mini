@@ -922,6 +922,12 @@ The Python SDK exposes dedicated endpoints to toggle or inspect the screen remot
 
 ---
 
+## LAN Cable & SDK API Reference
+
+For direct Ethernet LAN cable setup (`10.42.1.1` direct PC-to-robot fallback & router DHCP) and the full list of NavProMini REST SDK endpoints (including IMU calibration, map post-processing, map grid editing, and save-current-location), see [`navpromini_sdk/README.md`](navpromini_sdk/README.md).
+
+---
+
 ## License
 
 Apache-2.0 (package defaults; declare per package as needed).
