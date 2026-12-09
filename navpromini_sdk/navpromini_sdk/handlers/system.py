@@ -933,13 +933,29 @@ class WifiConnectHandler(BaseHandler):
             self.bridge.emit_event('wifi.connecting', {'ssid': ssid})
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             if r.returncode == 0:
-                store = self.opts.get('store')
-                if store:
-                    store.set_kv('setup_dismissed', 'false')
-                    store.set_kv('setup_completed', 'false')
-                    store.set_kv('setup_step', '2')
-                self.bridge.emit_event('wifi.connected', {'ssid': ssid})
-                self.send({'success': True, 'ssid': ssid, 'output': r.stdout})
+                try:
+                    from navpromini_setup.robot_config import (
+                        RobotConfig, load_robot_config, save_robot_config,
+                    )
+                    existing = load_robot_config()
+                    if existing is not None:
+                        save_robot_config(RobotConfig(
+                            name=existing.name,
+                            serial=existing.serial,
+                            wifi_ssid=ssid,
+                            timezone=existing.timezone,
+                            country_code=existing.country_code,
+                        ))
+                except Exception:  # noqa: BLE001
+                    pass
+                wifi_ip = _get_wlan_ip('wlan0') or ''
+                self.bridge.emit_event('wifi.connected', {'ssid': ssid, 'ip': wifi_ip})
+                self.send({
+                    'success': True,
+                    'ssid': ssid,
+                    'wifi_ip': wifi_ip,
+                    'output': r.stdout,
+                })
                 # Rebind DDS transports cleanly after Wi-Fi interface IP transitions.
                 try:
                     subprocess.Popen(
