@@ -431,20 +431,16 @@ def wifi_already_online() -> bool:
             continue
         if conn.startswith('NavPro-Setup-'):
             continue
-        if dtype == 'ethernet' and device:
+        if device:
             dev_ip = _run(['ip', '-4', '-o', 'addr', 'show', 'dev', device])
             if dev_ip.returncode == 0 and dev_ip.stdout:
                 for tok in dev_ip.stdout.split():
                     if '/' in tok:
                         addr = tok.split('/', 1)[0]
-                        if addr and not addr.startswith('127.') and not addr.startswith('10.42.0.'):
+                        if (addr and not addr.startswith('127.')
+                                and not addr.startswith('10.42.0.')
+                                and not addr.startswith('169.254.')):
                             return True
-        ip = _run(['hostname', '-I'])
-        if ip.returncode == 0 and ip.stdout.strip():
-            addrs = [a for a in ip.stdout.strip().split()
-                     if a and not a.startswith('127.') and not a.startswith('10.42.0.')]
-            if addrs:
-                return True
     return False
 
 

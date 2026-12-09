@@ -404,26 +404,33 @@ class RosBridge(Node):
         except Exception as e:
             self.get_logger().warn(f"Failed to publish robot mode '{mode_name}': {e}")
 
-        # Update OLED / LED status display node
-        display_val = 'mapping' if mode_name == 'mapping' else 'ready'
+        # Update OLED / LED status display node only when network is online
+        # (never clobber boot/setup/joining display states during provisioning).
         try:
-            ds_msg = String()
-            ds_msg.data = display_val
-            self._pub_display_state.publish(ds_msg)
-        except Exception as e:
-            self.get_logger().debug(f"Failed to publish display_state: {e}")
+            from navpromini_sdk.handlers.system import _wifi_site_online
+            net_online = _wifi_site_online()
+        except Exception:
+            net_online = False
 
-        # Also write display hint file so status_display_node picks it up on disk sync
-        try:
-            import pathlib
-            hint_path = pathlib.Path('/run/navpro/display_state')
-            hint_path.parent.mkdir(parents=True, exist_ok=True)
-            if mode_name == 'mapping':
-                hint_path.write_text('mapping\nMapping...\n\n', encoding='utf-8')
-            else:
-                hint_path.write_text('ready\n\n\n', encoding='utf-8')
-        except OSError:
-            pass
+        if net_online or mode_name == 'mapping':
+            display_val = 'mapping' if mode_name == 'mapping' else 'ready'
+            try:
+                ds_msg = String()
+                ds_msg.data = display_val
+                self._pub_display_state.publish(ds_msg)
+            except Exception as e:
+                self.get_logger().debug(f"Failed to publish display_state: {e}")
+
+            try:
+                import pathlib
+                hint_path = pathlib.Path('/run/navpro/display_state')
+                hint_path.parent.mkdir(parents=True, exist_ok=True)
+                if mode_name == 'mapping':
+                    hint_path.write_text('mapping\nMapping...\n\n', encoding='utf-8')
+                else:
+                    hint_path.write_text('ready\n\n\n', encoding='utf-8')
+            except OSError:
+                pass
 
         # Emit websocket event for real-time subscribers
         try:
@@ -724,6 +731,13 @@ class RosBridge(Node):
         self._pub_led.publish(msg)
 
     def publish_display_state(self, state: str) -> None:
+        if state in ('ready', 'nav'):
+            try:
+                from navpromini_sdk.handlers.system import _wifi_site_online
+                if not _wifi_site_online():
+                    return
+            except Exception:
+                pass
         msg = String()
         msg.data = str(state)
         try:

@@ -21,14 +21,16 @@ HINT=/run/navpro/display_state
 CONN_AP="navpro-setup-ap"
 
 wifi_site_online() {
-  # Site Wi‑Fi connected (not the setup AP) with an address.
+  # Site Wi-Fi or Ethernet connected (not the setup AP) with a real non-AP IPv4.
   local line device dtype state conn
   while IFS= read -r line; do
     IFS=':' read -r device dtype state conn <<<"${line}"
-    [[ "${dtype}" == "wifi" ]] || continue
+    [[ "${dtype}" == "wifi" || "${dtype}" == "ethernet" ]] || continue
     [[ "${state}" == "connected" ]] || continue
-    [[ -n "${conn}" && "${conn}" != "${CONN_AP}" ]] || continue
-    hostname -I 2>/dev/null | grep -q '[0-9]' && return 0
+    [[ -n "${conn}" && "${conn}" != "${CONN_AP}" && "${conn}" != NavPro-Setup-* ]] || continue
+    if ip -4 -o addr show dev "${device}" 2>/dev/null | grep -oE 'inet [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}' | grep -qvE '^(127\.|10\.42\.0\.)'; then
+      return 0
+    fi
   done < <(nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null || true)
   return 1
 }
@@ -42,9 +44,16 @@ setup_ap_up() {
 if [[ -f "${CFG}" ]] || [[ -f "${ALT_CFG}" ]]; then
   USE_CFG="${CFG}"
   [[ -f "${CFG}" ]] || USE_CFG="${ALT_CFG}"
-  STATE="${STATE:-ready}"
-  if [[ "${STATE}" == "setup" ]]; then
-    STATE=ready
+  if wifi_site_online; then
+    STATE="${STATE:-ready}"
+    if [[ "${STATE}" == "setup" ]]; then
+      STATE=ready
+    fi
+  else
+    STATE="${STATE:-boot}"
+    if [[ "${STATE}" == "ready" || "${STATE}" == "setup" ]]; then
+      STATE=boot
+    fi
   fi
   NAME="$(python3 - <<PY
 import yaml
