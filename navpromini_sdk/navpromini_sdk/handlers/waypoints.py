@@ -71,7 +71,7 @@ class WaypointsHandler(BaseHandler):
                 raise ApiError(
                     400,
                     'in_dock_lock_zone',
-                    'Cannot save a location inside the Dock Lock Zone.',
+                    'Cannot save a location inside the Dock Zone.',
                 )
 
         wp = {'name': name, 'type': wp_type, 'x': x, 'y': y, 'theta': theta}

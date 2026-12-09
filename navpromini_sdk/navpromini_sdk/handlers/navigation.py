@@ -974,7 +974,7 @@ class GotoHandler(BaseHandler):
                 raise ApiError(
                     400,
                     'in_dock_lock_zone',
-                    'Cannot send navigation goal inside the Dock Lock Zone.',
+                    'Cannot send navigation goal inside the Dock Zone.',
                 )
 
         if TRACKER.state == 'active' and not data.get('replace', False):
@@ -1011,7 +1011,7 @@ class GotoCompassHandler(BaseHandler):
                 raise ApiError(
                     400,
                     'in_dock_lock_zone',
-                    'Cannot send navigation goal inside the Dock Lock Zone.',
+                    'Cannot send navigation goal inside the Dock Zone.',
                 )
 
         if TRACKER.state == 'active' and not data.get('replace', False):
