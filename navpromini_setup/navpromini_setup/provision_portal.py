@@ -1176,7 +1176,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     already_online = wifi_already_online()
     try:
         if try_connect_saved_nearby():
-            print('Skipping hotspot — Wi‑Fi already available.')
+            print('Skipping hotspot — network already available.')
+            try:
+                _nmcli('connection', 'down', CONN_AP)
+            except Exception:  # noqa: BLE001
+                pass
             mark_display_ready()
             # If Wi-Fi only came online just now, restart ROS/SDK services so
             # DDS binds to the new IP; otherwise just ensure units are up.
