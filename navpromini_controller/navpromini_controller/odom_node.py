@@ -196,11 +196,25 @@ class OdomBridgeNode(Node):
         odom.twist.twist.linear.y = self._v_y
         odom.twist.twist.angular.z = self._v_theta
 
-        odom.pose.covariance[0] = 0.001
-        odom.pose.covariance[7] = 0.001
-        odom.pose.covariance[35] = 0.003
-        odom.twist.covariance[0] = 0.001
-        odom.twist.covariance[35] = 0.003
+        # Full 6x6 covariances (Pose: [x, y, z, roll, pitch, yaw]; Twist: [vx, vy, vz, wx, wy, wz])
+        # Wheel yaw/vyaw covariances are intentionally looser than IMU gyro (0.0005) so EKF
+        # prioritizes BNO055 gyro during rotation/slip while trusting wheel vx and vy=0.
+        odom.pose.covariance = [
+            0.02, 0.0,  0.0, 0.0, 0.0, 0.0,
+            0.0,  0.02, 0.0, 0.0, 0.0, 0.0,
+            0.0,  0.0,  1e6, 0.0, 0.0, 0.0,
+            0.0,  0.0,  0.0, 1e6, 0.0, 0.0,
+            0.0,  0.0,  0.0, 0.0, 1e6, 0.0,
+            0.0,  0.0,  0.0, 0.0, 0.0, 0.10,
+        ]
+        odom.twist.covariance = [
+            0.002, 0.0,   0.0, 0.0, 0.0, 0.0,
+            0.0,   0.001, 0.0, 0.0, 0.0, 0.0,
+            0.0,   0.0,   1e6, 0.0, 0.0, 0.0,
+            0.0,   0.0,   0.0, 1e6, 0.0, 0.0,
+            0.0,   0.0,   0.0, 0.0, 1e6, 0.0,
+            0.0,   0.0,   0.0, 0.0, 0.0, 0.03,
+        ]
 
         self._odom_pub.publish(odom)
 

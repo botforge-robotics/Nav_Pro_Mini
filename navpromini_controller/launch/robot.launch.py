@@ -232,12 +232,9 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'start_ekf',
-            default_value='false',
+            default_value='true',
             description=(
-                'Fuse wheel odom + IMU gyro into /odom via robot_localization. '
-                'Off by default (wheel-encoder-only odom from navpromini_odom). '
-                'If re-enabled, also set navpromini_odom odom_topic:=odom/wheel, '
-                'publish_tf:=false, slip_gate_enable:=true.'
+                'Fuse wheel /odom/wheel + BNO055 /imu gyro into /odom + TF odom->base_link via robot_localization.'
             ),
         ),
         DeclareLaunchArgument(

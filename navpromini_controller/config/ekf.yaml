@@ -18,21 +18,22 @@ ekf_filter_node:
     base_link_frame: base_link
     world_frame: odom
 
-    # --- Wheel odometry (continuous / relative) ---
+    # --- Wheel odometry (continuous / relative velocities only) ---
     odom0: odom/wheel
-    # XY + twists from wheels; do NOT fuse wheel pose yaw (fights IMU → jumps)
-    odom0_config: [true,  true,  false,
+    # Fuse vx, vy (=0 non-holonomic), and loose vyaw from wheels; do NOT fuse
+    # wheel X/Y pose (integrated along drifted wheel yaw, which fights IMU yaw).
+    odom0_config: [false, false, false,
                    false, false, false,
-                   true,  false, false,
+                   true,  true,  false,
                    false, false, true,
                    false, false, false]
     odom0_differential: false
     odom0_relative: false
     odom0_queue_size: 10
-    odom0_pose_rejection_threshold: 10.0
-    odom0_twist_rejection_threshold: 10.0
+    odom0_pose_rejection_threshold: 5.0
+    odom0_twist_rejection_threshold: 5.0
 
-    # --- IMU yaw rate only (smooth heading aid) ---
+    # --- IMU gyro yaw rate (primary rotation source, 60x tighter than wheel vyaw) ---
     imu0: imu
     imu0_config: [false, false, false,
                   false, false, false,

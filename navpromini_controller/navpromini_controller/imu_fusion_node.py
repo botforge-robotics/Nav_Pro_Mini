@@ -255,7 +255,7 @@ class ImuFusionNode(Node):
         fused.angular_velocity_covariance = [
             0.001, 0.0, 0.0,
             0.0, 0.001, 0.0,
-            0.0, 0.0, 0.001,
+            0.0, 0.0, 0.0005,
         ]
         fused.linear_acceleration.x = acc_t[0]
         fused.linear_acceleration.y = acc_t[1]
