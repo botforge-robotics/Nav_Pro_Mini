@@ -375,12 +375,31 @@ class Store:
             )
             return int(cur.lastrowid or 0)
 
+    def count_error_logs(
+        self,
+        *,
+        days: float = LOG_RETENTION_DAYS,
+        severity: Optional[str] = None,
+    ) -> int:
+        now_ts = time.time()
+        with self._lock, self._conn:
+            self._auto_prune_locked(now_ts)
+            cutoff = now_ts - min(max(days, 0.01), LOG_RETENTION_DAYS) * 86400.0
+            sql = 'SELECT COUNT(*) FROM error_logs WHERE ts >= ?'
+            params: list = [cutoff]
+            if severity and severity.lower() != 'all':
+                sql += ' AND LOWER(severity) = ?'
+                params.append(severity.lower())
+            row = self._conn.execute(sql, params).fetchone()
+            return int(row[0]) if row else 0
+
     def list_error_logs(
         self,
         *,
         days: float = LOG_RETENTION_DAYS,
         severity: Optional[str] = None,
         limit: int = 500,
+        offset: int = 0,
     ) -> list[dict]:
         now_ts = time.time()
         with self._lock, self._conn:
@@ -394,8 +413,9 @@ class Store:
             if severity and severity.lower() != 'all':
                 sql += ' AND LOWER(severity) = ?'
                 params.append(severity.lower())
-            sql += ' ORDER BY ts DESC, id DESC LIMIT ?'
+            sql += ' ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?'
             params.append(max(1, min(int(limit), 2000)))
+            params.append(max(0, int(offset)))
             rows = self._conn.execute(sql, params).fetchall()
 
         out: list[dict] = []

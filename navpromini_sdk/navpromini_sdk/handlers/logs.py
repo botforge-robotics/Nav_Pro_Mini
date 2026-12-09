@@ -15,14 +15,33 @@ class LogsHandler(BaseHandler):
         store = self.opts['store']
         try:
             days = float(self.get_argument('days', str(LOG_RETENTION_DAYS)))
-            limit = int(self.get_argument('limit', '500'))
+            limit = max(1, min(int(self.get_argument('limit', '500')), 2000))
+            page_arg = self.get_argument('page', None)
+            offset_arg = self.get_argument('offset', None)
+            if page_arg is not None:
+                page = max(1, int(page_arg))
+                offset = (page - 1) * limit
+            elif offset_arg is not None:
+                offset = max(0, int(offset_arg))
+                page = (offset // limit) + 1
+            else:
+                offset = 0
+                page = 1
         except ValueError:
-            raise ApiError(400, 'invalid_query', 'days and limit must be numeric')
+            raise ApiError(400, 'invalid_query', 'days, limit, page, and offset must be numeric')
         severity = self.get_argument('severity', 'all')
-        logs = store.list_error_logs(days=days, severity=severity, limit=limit)
+        total = store.count_error_logs(days=days, severity=severity)
+        logs = store.list_error_logs(days=days, severity=severity, limit=limit, offset=offset)
+        total_pages = max(1, (total + limit - 1) // limit)
         self.send({
             'logs': logs,
             'count': len(logs),
+            'total': total,
+            'limit': limit,
+            'offset': offset,
+            'page': page,
+            'total_pages': total_pages,
+            'has_more': (offset + len(logs)) < total,
             'retention_days': int(LOG_RETENTION_DAYS),
         })
 
