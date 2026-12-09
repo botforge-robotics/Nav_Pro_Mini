@@ -912,6 +912,21 @@ class WifiConnectHandler(BaseHandler):
                     store.set_kv('setup_step', '2')
                 self.bridge.emit_event('wifi.connected', {'ssid': ssid})
                 self.send({'success': True, 'ssid': ssid, 'output': r.stdout})
+                # Rebind DDS transports cleanly after Wi-Fi interface IP transitions.
+                try:
+                    subprocess.Popen(
+                        [
+                            'systemd-run', '--no-block', '--collect',
+                            f'--unit=navpro-wifi-rebind-{os.getpid()}',
+                            '/bin/bash', '-c',
+                            'sleep 2; systemctl restart navpro-robot navpro-display '
+                            'navpro-mission-planner navpro-sdk reeman-wrapper || true',
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    pass
             else:
                 raise ApiError(400, 'wifi_connect_failed', r.stderr or r.stdout or 'Failed to connect to Wi-Fi')
         except subprocess.TimeoutExpired:

@@ -804,23 +804,54 @@ def apply_timezone(tz: str) -> None:
         sys.stderr.write(f'[provision] set-timezone {tz!r} failed: {r.stderr or r.stdout}\n')
 
 
-def maybe_restart_robot_units() -> None:
-    time.sleep(2.0)
-    _run(['systemctl', 'stop', '--no-block', 'navpro-provision'], check=False)
-    for unit in (
-        'navpro-robot',
-        'navpro-display',
-        'navpro-sdk',
-        'navpro-mission-planner',
-        'reeman-wrapper',
-    ):
-        _run(['systemctl', 'start', unit], check=False)
-        _run(['systemctl', 'restart', unit], check=False)
+def maybe_restart_robot_units(*, force_restart: bool = True) -> None:
+    """Stop provisioning portal and (re)start robot services cleanly.
 
-
-def _delayed_exit() -> None:
-    time.sleep(3.0)
-    os._exit(0)
+    Stopping ``navpro-provision`` synchronously from inside its own cgroup
+    kills ``provision_portal`` and its child ``systemctl`` processes via
+    SIGKILL before downstream services can restart, leaving ROS nodes bound
+    to the torn-down setup hotspot IP (10.42.0.1). Launching the restart via
+    a detached ``systemd-run`` transient unit executes outside this unit's
+    cgroup so port 80 is released cleanly and every ROS/SDK/wrapper process
+    re-initializes against the new Wi-Fi IP.
+    """
+    if force_restart:
+        script = (
+            'sleep 2; '
+            'systemctl stop navpro-provision || true; '
+            'systemctl restart navpro-robot navpro-display '
+            'navpro-mission-planner navpro-sdk reeman-wrapper || true'
+        )
+    else:
+        script = (
+            'systemctl stop navpro-provision || true; '
+            'systemctl start navpro-robot navpro-display '
+            'navpro-mission-planner navpro-sdk reeman-wrapper || true'
+        )
+    res = _run(
+        [
+            'systemd-run',
+            '--no-block',
+            '--collect',
+            f'--unit=navpro-post-provision-{os.getpid()}',
+            '--description=NavPro post-provisioning service restart',
+            '/bin/bash',
+            '-c',
+            script,
+        ],
+        check=False,
+    )
+    if res.returncode != 0:
+        verb = 'restart' if force_restart else 'start'
+        for unit in (
+            'navpro-robot',
+            'navpro-display',
+            'navpro-mission-planner',
+            'navpro-sdk',
+        ):
+            _run(['systemctl', verb, '--no-block', unit], check=False)
+        _run(['systemctl', 'stop', '--no-block', 'navpro-provision'], check=False)
+        _run(['systemctl', verb, '--no-block', 'reeman-wrapper'], check=False)
 
 
 class PortalState:
@@ -1074,8 +1105,7 @@ def make_handler(state: PortalState):  # noqa: ANN201
                         done=True,
                         error='',
                     )
-                    threading.Thread(target=_delayed_exit, daemon=True).start()
-                    maybe_restart_robot_units()
+                    maybe_restart_robot_units(force_restart=True)
                 except Exception as exc:  # noqa: BLE001
                     write_display_hint('error', robot_name)
                     state.set_phase('error', error=str(exc), done=False)
@@ -1093,12 +1123,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f'NavPro Wi‑Fi setup starting (serial={serial})')
 
     # Only rule: skip hotspot if saved Wi‑Fi is online or a saved SSID is nearby.
+    already_online = wifi_already_online()
     try:
         if try_connect_saved_nearby():
             print('Skipping hotspot — Wi‑Fi already available.')
             mark_display_ready()
-            # Bring display/hardware up; stop this unit so it does not flap.
-            maybe_restart_robot_units()
+            # If Wi-Fi only came online just now, restart ROS/SDK services so
+            # DDS binds to the new IP; otherwise just ensure units are up.
+            maybe_restart_robot_units(force_restart=not already_online)
             return 0
     except Exception as exc:  # noqa: BLE001
         print(
