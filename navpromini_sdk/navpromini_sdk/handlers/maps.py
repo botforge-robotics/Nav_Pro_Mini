@@ -179,7 +179,7 @@ def _align_map_to_compass(name: str, anchor_yaw: float) -> None:
         yaml.safe_dump(meta, f, sort_keys=False)
 
 
-def _rotate_saved_dock_pose(name: str, anchor_yaw: float) -> None:
+def _rotate_saved_dock_pose(name: str, anchor_yaw: float, store=None) -> None:
     """Rotate saved dock pose & recompute standoff directly wrt rotated dock pose."""
     if abs(anchor_yaw) <= 0.01:
         return
@@ -219,12 +219,33 @@ def _rotate_saved_dock_pose(name: str, anchor_yaw: float) -> None:
     dock['qy'] = 0.0
     dock['qz'] = math.sin(rth * 0.5)
     dock['qw'] = math.cos(rth * 0.5)
-    dock['standoff_x'] = rx + standoff * math.cos(rth)
-    dock['standoff_y'] = ry + standoff * math.sin(rth)
+    st_x = rx + standoff * math.cos(rth)
+    st_y = ry + standoff * math.sin(rth)
+    dock['standoff_x'] = st_x
+    dock['standoff_y'] = st_y
     dock['standoff_theta'] = rth
     dock['map'] = name
     dock['compass_aligned_map'] = name
     dock['compass_yaw'] = anchor_yaw
+
+    if store is not None:
+        try:
+            store.put_waypoint(
+                {'name': 'Charging Dock', 'type': 'dock', 'x': rx, 'y': ry, 'theta': rth},
+                name,
+            )
+            store.put_waypoint(
+                {
+                    'name': 'Dock Standoff',
+                    'type': 'dock',
+                    'x': st_x,
+                    'y': st_y,
+                    'theta': math.atan2(ry - st_y, rx - st_x),
+                },
+                name,
+            )
+        except Exception:
+            pass
 
     out_files = [
         f'/home/navpromini/.navpromini_dock_pose_{name}.json',
@@ -321,7 +342,7 @@ async def save_map(bridge, store, name: str, overwrite: bool) -> dict:
         if anchor_yaw is not None:
             try:
                 _align_map_to_compass(name, anchor_yaw)
-                _rotate_saved_dock_pose(name, anchor_yaw)
+                _rotate_saved_dock_pose(name, anchor_yaw, store=store)
             except Exception as exc:
                 bridge.get_logger().warn(f'Compass map alignment skipped: {exc}')
         try:
@@ -338,7 +359,7 @@ async def save_map(bridge, store, name: str, overwrite: bool) -> dict:
         if anchor_yaw is not None:
             try:
                 _align_map_to_compass(name, anchor_yaw)
-                _rotate_saved_dock_pose(name, anchor_yaw)
+                _rotate_saved_dock_pose(name, anchor_yaw, store=store)
             except Exception as exc:
                 bridge.get_logger().warn(f'Compass map alignment skipped: {exc}')
         try:
