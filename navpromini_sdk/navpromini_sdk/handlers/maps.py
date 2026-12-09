@@ -742,6 +742,32 @@ class MapRoadNetworkHandler(BaseHandler):
         self.send({'deleted': True, 'map': name})
 
 
+async def _reload_live_map_server(bridge, opts: dict, name: str, yaml_path: str) -> bool:
+    """Ask Nav2 map_server to reload an edited/postprocessed map into /map."""
+    mode_state = opts.get('mode_state')
+    store = opts.get('store')
+    is_active = (
+        mode_state is not None
+        and mode_state.mode == 'navigation'
+        and (mode_state.map_name == name or (store and store.current_map() == name))
+    )
+    if not is_active:
+        return False
+    cli = getattr(bridge, 'cli_map_server_load', None)
+    if cli is None or not cli.service_is_ready():
+        return False
+    try:
+        from nav2_msgs.srv import LoadMap
+        req = LoadMap.Request()
+        req.map_url = yaml_path
+        resp = await call_service(cli, req, 'map_server_load_map', timeout=10.0)
+        bridge.invalidate('map_msg')
+        return getattr(resp, 'result', 1) == 0
+    except Exception as exc:
+        bridge.get_logger().warn(f'map_server reload failed for {name}: {exc}')
+        return False
+
+
 class MapPostprocessHandler(BaseHandler):
     """POST /api/v1/maps/<name>/postprocess — run vacuum-style noise & wall smoothing."""
 
@@ -753,8 +779,9 @@ class MapPostprocessHandler(BaseHandler):
             raise ApiError(404, 'map_not_found', f'Map {name!r} not found')
         stats = _postprocess_map(name)
         _sync_map_files(name)
-        self.bridge.emit_event('map.updated', {'name': name, 'postprocess': stats})
-        self.send({'postprocessed': True, 'name': name, 'stats': stats})
+        reloaded = await _reload_live_map_server(self.bridge, self.opts, name, yaml_path)
+        self.bridge.emit_event('map.updated', {'name': name, 'postprocess': stats, 'reloaded_live': reloaded})
+        self.send({'postprocessed': True, 'name': name, 'stats': stats, 'reloaded_live': reloaded})
 
 
 class MapGridHandler(BaseHandler):
@@ -776,7 +803,7 @@ class MapGridHandler(BaseHandler):
             'data_b64': base64.b64encode(arr.tobytes()).decode('ascii'),
         })
 
-    def put(self, name: str) -> None:
+    async def put(self, name: str) -> None:
         yaml_path, pgm_path = find_map_yaml_and_pgm(name)
         if not yaml_path or not pgm_path:
             raise ApiError(404, 'map_not_found', f'Map {name!r} not found')
@@ -802,8 +829,9 @@ class MapGridHandler(BaseHandler):
 
         _write_pgm(pgm_path, arr, maxval=maxval)
         _sync_map_files(name)
-        self.bridge.emit_event('map.updated', {'name': name, 'edited': True})
-        self.send({'saved': True, 'name': name, 'width': w, 'height': h})
+        reloaded = await _reload_live_map_server(self.bridge, self.opts, name, yaml_path)
+        self.bridge.emit_event('map.updated', {'name': name, 'edited': True, 'reloaded_live': reloaded})
+        self.send({'saved': True, 'name': name, 'width': w, 'height': h, 'reloaded_live': reloaded})
 
 
 

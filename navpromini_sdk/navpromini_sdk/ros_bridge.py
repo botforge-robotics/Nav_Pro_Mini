@@ -44,7 +44,7 @@ from nav2_msgs.action import (
     Spin,
 )
 from nav2_msgs.msg import SpeedLimit
-from nav2_msgs.srv import DynamicEdges, SetRouteGraph
+from nav2_msgs.srv import DynamicEdges, LoadMap, SetRouteGraph
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
@@ -187,6 +187,8 @@ class RosBridge(Node):
         self.cli_stop = self.create_client(StopLaunch, 'stop_launch', callback_group=cb)
         self.cli_maplist = self.create_client(GetMapList, 'get_map_list', callback_group=cb)
         self.cli_delmap = self.create_client(DeleteMap, 'delete_map', callback_group=cb)
+        self.cli_map_server_load = self.create_client(
+            LoadMap, '/map_server/load_map', callback_group=cb)
         # Reads the real running map name straight off map_server's own
         # yaml_filename parameter — see mode.py's reconcile_mode(), which
         # otherwise has no way to know what map a navigation session it
