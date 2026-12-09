@@ -108,47 +108,25 @@ def _write_pgm(path: str, arr: np.ndarray, maxval: int = 255) -> None:
         f.write(arr.astype(np.uint8).tobytes())
 
 
-def _align_map_to_compass(name: str, anchor_yaw: float) -> None:
-    """Rotate saved .pgm and update .yaml origin so every floor shares compass orientation."""
-    if abs(anchor_yaw) <= 0.01:
-        return
-
-    dirs = []
-    try:
-        from ament_index_python.packages import get_package_share_directory
-        dirs.append(os.path.join(get_package_share_directory('navpromini_mapping'), 'maps'))
-    except Exception:
-        pass
-    dirs.extend([
-        '/home/navpromini/NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps',
-        '/home/navpromini/NavProMini_ws/src/navpromini_mapping/maps',
-    ])
-
-    yaml_path = None
-    for d in dirs:
-        cand = os.path.join(os.path.abspath(d), f'{name}.yaml')
-        if os.path.isfile(cand):
-            if yaml_path is None or os.path.getmtime(cand) > os.path.getmtime(yaml_path):
-                yaml_path = cand
-    if not yaml_path:
-        return
-
+def _rotate_pgm_and_yaml(
+    yaml_path: str,
+    pgm_path: str,
+    angle_rad: float,
+    *,
+    north_yaw: float | None = None,
+) -> tuple[int, int, float]:
+    """Rotate a map's .pgm grid and .yaml origin around world (0, 0) by angle_rad (CCW)."""
     with open(yaml_path, 'r', encoding='utf-8') as f:
         meta = yaml.safe_load(f) or {}
 
     res = float(meta.get('resolution', 0.05))
     origin = meta.get('origin', [0.0, 0.0, 0.0])
     ox, oy = float(origin[0]), float(origin[1])
-    img_rel = str(meta.get('image', f'{name}.pgm'))
-    pgm_path = img_rel if os.path.isabs(img_rel) else os.path.join(os.path.dirname(yaml_path), img_rel)
-    if not os.path.isfile(pgm_path):
-        return
 
     w, h, maxval, grid = _read_pgm(pgm_path)
-    c_th = math.cos(anchor_yaw)
-    s_th = math.sin(anchor_yaw)
+    c_th = math.cos(angle_rad)
+    s_th = math.sin(angle_rad)
 
-    # Rotate bounding box corners around world (0, 0)
     corners_x = [ox, ox + w * res, ox, ox + w * res]
     corners_y = [oy, oy, oy + h * res, oy + h * res]
     rot_x = [c_th * x - s_th * y for x, y in zip(corners_x, corners_y)]
@@ -156,8 +134,8 @@ def _align_map_to_compass(name: str, anchor_yaw: float) -> None:
 
     min_x, max_x = min(rot_x), max(rot_x)
     min_y, max_y = min(rot_y), max(rot_y)
-    new_w = max(1, int(math.ceil((max_x - min_x) / res)))
-    new_h = max(1, int(math.ceil((max_y - min_y) / res)))
+    new_w = max(1, int(math.ceil((max_x - min_x) / res - 1e-9)))
+    new_h = max(1, int(math.ceil((max_y - min_y) / res - 1e-9)))
 
     r_out, c_out = np.indices((new_h, new_w), dtype=np.float64)
     wx_p = min_x + (c_out + 0.5) * res
@@ -175,8 +153,25 @@ def _align_map_to_compass(name: str, anchor_yaw: float) -> None:
 
     _write_pgm(pgm_path, out_grid, maxval=maxval)
     meta['origin'] = [round(min_x, 4), round(min_y, 4), 0.0]
+    if north_yaw is None:
+        prev_north = float(meta.get('north_yaw', math.pi / 2.0))
+        new_north = math.atan2(math.sin(prev_north + angle_rad), math.cos(prev_north + angle_rad))
+    else:
+        new_north = math.atan2(math.sin(north_yaw), math.cos(north_yaw))
+    meta['north_yaw'] = round(new_north, 6)
     with open(yaml_path, 'w', encoding='utf-8') as f:
         yaml.safe_dump(meta, f, sort_keys=False)
+    return new_w, new_h, new_north
+
+
+def _align_map_to_compass(name: str, anchor_yaw: float) -> None:
+    """Rotate saved .pgm and update .yaml origin so every floor shares compass orientation."""
+    if abs(anchor_yaw) <= 0.01:
+        return
+    yaml_path, pgm_path = find_map_yaml_and_pgm(name)
+    if not yaml_path or not pgm_path:
+        return
+    _rotate_pgm_and_yaml(yaml_path, pgm_path, anchor_yaw, north_yaw=math.pi / 2.0)
 
 
 def _rotate_saved_dock_pose(name: str, anchor_yaw: float, store=None) -> None:
@@ -520,13 +515,26 @@ class CurrentMapInfoHandler(BaseHandler):
         if not m or (state and state.mode == 'mapping' and not m):
             self.send({'loaded': False, 'current': self.opts['store'].current_map(), 'mode': state.mode if state else 'unknown'})
             return
+        cur_name = self.opts['store'].current_map()
+        north_yaw = math.pi / 2.0
+        if cur_name:
+            yp, _ = find_map_yaml_and_pgm(cur_name)
+            if yp:
+                try:
+                    with open(yp, 'r', encoding='utf-8') as f:
+                        ym = yaml.safe_load(f) or {}
+                    if 'north_yaw' in ym:
+                        north_yaw = float(ym['north_yaw'])
+                except Exception:
+                    pass
         resp = {
             'loaded': True,
-            'current': self.opts['store'].current_map(),
+            'current': cur_name,
             'mode': state.mode if state else 'unknown',
             'width': m.info.width,
             'height': m.info.height,
             'resolution': float(m.info.resolution),
+            'north_yaw': north_yaw,
             'origin': {
                 'x': float(m.info.origin.position.x),
                 'y': float(m.info.origin.position.y)
@@ -820,6 +828,7 @@ class MapGridHandler(BaseHandler):
             'width': w,
             'height': h,
             'resolution': float(meta.get('resolution', 0.05)),
+            'north_yaw': float(meta.get('north_yaw', math.pi / 2.0)),
             'origin': meta.get('origin', [0.0, 0.0, 0.0]),
             'data_b64': base64.b64encode(arr.tobytes()).decode('ascii'),
         })
@@ -853,6 +862,164 @@ class MapGridHandler(BaseHandler):
         reloaded = await _reload_live_map_server(self.bridge, self.opts, name, yaml_path)
         self.bridge.emit_event('map.updated', {'name': name, 'edited': True, 'reloaded_live': reloaded})
         self.send({'saved': True, 'name': name, 'width': w, 'height': h, 'reloaded_live': reloaded})
+
+
+def _rotate_xy(x: float, y: float, c: float, s: float) -> tuple[float, float]:
+    return (c * x - s * y, s * x + c * y)
+
+
+def _rotate_geojson_coords(coords, c: float, s: float):
+    if not isinstance(coords, list):
+        return coords
+    if coords and isinstance(coords[0], (int, float)) and len(coords) >= 2:
+        rx, ry = _rotate_xy(float(coords[0]), float(coords[1]), c, s)
+        return [rx, ry, *coords[2:]]
+    return [_rotate_geojson_coords(item, c, s) for item in coords]
+
+
+def rotate_map_in_place(
+    name: str,
+    angle_rad: float,
+    store,
+    bridge,
+    opts: dict,
+) -> dict:
+    """Rotate a saved map in-place along with its waypoints, dock, zones, and road network."""
+    yaml_path, pgm_path = find_map_yaml_and_pgm(name)
+    if not yaml_path or not pgm_path:
+        raise ApiError(404, 'map_not_found', f'Map {name!r} not found')
+
+    new_w, new_h, new_north = _rotate_pgm_and_yaml(yaml_path, pgm_path, angle_rad)
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+
+    # 1. Rotate waypoints
+    for wp in store.list_waypoints(name):
+        rx, ry = _rotate_xy(float(wp['x']), float(wp['y']), c, s)
+        th = float(wp.get('theta', 0.0))
+        rth = math.atan2(math.sin(th + angle_rad), math.cos(th + angle_rad))
+        store.put_waypoint({**wp, 'x': rx, 'y': ry, 'theta': rth}, name)
+
+    # 2. Rotate dock JSON pose
+    dock_files = [
+        f'/home/navpromini/.navpromini_dock_pose_{name}.json',
+        os.path.expanduser(f'~/.navpromini_dock_pose_{name}.json'),
+    ]
+    is_active_map = (store.current_map() == name)
+    if is_active_map:
+        dock_files.extend([
+            '/home/navpromini/.navpromini_dock_pose.json',
+            os.path.expanduser('~/.navpromini_dock_pose.json'),
+        ])
+    dock_data = None
+    for fp in dock_files:
+        if os.path.isfile(fp):
+            try:
+                with open(fp, 'r', encoding='utf-8') as f:
+                    dock_data = json.load(f)
+                break
+            except Exception:
+                pass
+    if isinstance(dock_data, dict) and 'x' in dock_data and 'y' in dock_data:
+        dx, dy = _rotate_xy(float(dock_data['x']), float(dock_data['y']), c, s)
+        dth = float(dock_data.get('theta', 0.0))
+        rdth = math.atan2(math.sin(dth + angle_rad), math.cos(dth + angle_rad))
+        sx0 = float(dock_data.get('standoff_x', float(dock_data['x']) + 0.70 * math.cos(dth)))
+        sy0 = float(dock_data.get('standoff_y', float(dock_data['y']) + 0.70 * math.sin(dth)))
+        sx, sy = _rotate_xy(sx0, sy0, c, s)
+        dock_data.update({
+            'x': dx, 'y': dy, 'theta': rdth,
+            'qx': 0.0, 'qy': 0.0,
+            'qz': math.sin(rdth * 0.5), 'qw': math.cos(rdth * 0.5),
+            'standoff_x': sx, 'standoff_y': sy, 'standoff_theta': rdth,
+            'map': name,
+        })
+        for fp in dict.fromkeys(dock_files):
+            if os.path.isdir(os.path.dirname(fp)):
+                try:
+                    with open(fp, 'w', encoding='utf-8') as f:
+                        json.dump(dock_data, f, indent=2)
+                except Exception:
+                    pass
+        if is_active_map and bridge is not None:
+            with bridge._lock:
+                bridge._cache['dock_pose'] = (
+                    {
+                        'x': dx, 'y': dy, 'theta': rdth, 'frame_id': 'map',
+                        'standoff_x': sx, 'standoff_y': sy, 'standoff_theta': rdth,
+                    },
+                    bridge.get_clock().now().nanoseconds / 1e9,
+                )
+
+    # 3. Rotate zones and regenerate costmap masks
+    for z in store.list_zones(name):
+        pts = z.get('points', [])
+        new_pts = []
+        for pt in pts:
+            rx, ry = _rotate_xy(float(pt['x']), float(pt['y']), c, s)
+            new_pts.append({'x': rx, 'y': ry})
+        store.put_zone({**z, 'points': new_pts}, name)
+    zone_mgr = opts.get('zone_mgr')
+    if zone_mgr:
+        zone_mgr.update_zones(name)
+
+    # 4. Rotate road network GeoJSON
+    from .road_network import read_roadnet_file, save_roadnet_files
+    geojson = store.get_road_network(name) or read_roadnet_file(name)
+    if isinstance(geojson, dict) and geojson.get('features'):
+        for feat in geojson['features']:
+            geom = feat.get('geometry') if isinstance(feat, dict) else None
+            if isinstance(geom, dict) and 'coordinates' in geom:
+                geom['coordinates'] = _rotate_geojson_coords(geom['coordinates'], c, s)
+        store.put_road_network(geojson, name)
+        save_roadnet_files(name, geojson)
+
+    _sync_map_files(name)
+    return {
+        'rotated': True,
+        'name': name,
+        'angle_deg': round(math.degrees(angle_rad), 3),
+        'width': new_w,
+        'height': new_h,
+        'north_yaw': new_north,
+    }
+
+
+class MapRotateHandler(BaseHandler):
+    """POST /api/v1/maps/<name>/rotate — rotate a saved map and all its features in place."""
+
+    async def post(self, name: str) -> None:
+        if not is_valid_base_map(name):
+            raise ApiError(400, 'invalid_map_name', f'Invalid map name {name!r}')
+        data = self.body()
+        if 'angle_deg' in data:
+            try:
+                angle_deg = float(data['angle_deg'])
+            except (TypeError, ValueError):
+                raise ApiError(400, 'invalid_field', 'angle_deg must be numeric')
+        elif 'direction' in data:
+            d = str(data['direction']).strip().lower()
+            dir_map = {'left': 90.0, 'ccw': 90.0, 'right': -90.0, 'cw': -90.0, 'flip': 180.0, '180': 180.0}
+            if d not in dir_map:
+                raise ApiError(400, 'invalid_field', 'direction must be left, right, or flip')
+            angle_deg = dir_map[d]
+        else:
+            raise ApiError(400, 'missing_field', 'Provide angle_deg or direction')
+
+        angle_rad = math.radians(angle_deg)
+        res = rotate_map_in_place(name, angle_rad, self.opts['store'], self.bridge, self.opts)
+        yaml_path, _ = find_map_yaml_and_pgm(name)
+        reloaded = False
+        if yaml_path:
+            reloaded = await _reload_live_map_server(self.bridge, self.opts, name, yaml_path)
+            if reloaded:
+                try:
+                    from .road_network import load_route_graph_into_route_server
+                    await load_route_graph_into_route_server(self.bridge, name, self.opts['store'])
+                except Exception:
+                    pass
+        res['reloaded_live'] = reloaded
+        self.bridge.emit_event('map.updated', {'name': name, 'rotated': True, 'angle_deg': res['angle_deg'], 'reloaded_live': reloaded})
+        self.send(res)
 
 
 

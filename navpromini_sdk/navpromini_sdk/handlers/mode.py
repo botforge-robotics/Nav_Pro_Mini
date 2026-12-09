@@ -529,12 +529,15 @@ async def switch_mode(opts: dict, bridge, mode: str, map_name: str | None) -> di
 class ModeHandler(BaseHandler):
     def get(self) -> None:
         state = self.opts['mode_state']
-        self.send({
+        payload = {
             'mode': state.mode,
             'map': state.map_name,
             'launch_id': state.launch_id,
             'since_sec': state.age(),
-        })
+        }
+        if state.mode == 'mapping':
+            payload['mapping_anchor_yaw'] = self.bridge.get_mapping_compass_yaw()
+        self.send(payload)
 
     async def post(self) -> None:
         data = self.body(('mode',))

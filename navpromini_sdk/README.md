@@ -44,6 +44,8 @@ All NavProMini services (`navpro-sdk` on `:8090`, `rosbridge` on `:9090`, SSH on
   Returns `{name, width, height, resolution, origin, data_b64}` (raw row-major `uint8` PGM bytes, base64-encoded).
 - **`PUT /api/v1/maps/<name>/grid`**
   Updates the saved `.pgm` from `{data_b64}` or `{strokes: [{cx, cy, radius, occupied}]}`, syncs files, and reloads Nav2 `map_server` live if active.
+- **`POST /api/v1/maps/<name>/rotate`**
+  Rotates a saved map in-place (`{"angle_deg": -35}` or `{"direction": "left"|"right"|"flip"}`), transforming the `.pgm`, `.yaml` origin + `north_yaw`, waypoints, dock/standoff poses, zones (and regenerated filter masks), and road network GeoJSON together, then reloads `map_server` and `route_server` if active.
 
 ### 3. Compass-Aligned Mapping & Dock/Standoff Synchronization
 - **`POST /api/v1/maps`** & **`POST /api/v1/mapping/finish`**
