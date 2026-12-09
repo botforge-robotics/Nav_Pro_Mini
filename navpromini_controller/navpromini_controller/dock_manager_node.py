@@ -404,9 +404,14 @@ class DockManagerNode(Node):
             return True
 
         # 3. Battery full float on charger:
-        # BMS reports FULL or NOT_CHARGING. Robot MUST be physically inside the dock slot!
+        # BMS reports FULL, NOT_CHARGING, or brief standby DISCHARGING while
+        # trickle-cutting at 100%. If already docked inside the slot with normal
+        # standby draw (>-0.35A), keep docked/full state to prevent 100% flicker.
         if power in (BatteryState.POWER_SUPPLY_STATUS_FULL, BatteryState.POWER_SUPPLY_STATUS_NOT_CHARGING):
-            if batt_current > -0.15 and self._is_spatially_in_dock_slot():
+            if batt_current > -0.25 and self._is_spatially_in_dock_slot():
+                return True
+        if self._docked and power == BatteryState.POWER_SUPPLY_STATUS_DISCHARGING:
+            if batt_current > -0.35 and self._is_spatially_in_dock_slot():
                 return True
 
         return False
