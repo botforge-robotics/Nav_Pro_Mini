@@ -139,6 +139,7 @@ def build_app(bridge: RosBridge, store: Store, opts: dict[str, Any]) -> tornado.
         (rf'{API}/road_network/reroute', road_network.RerouteHandler, opts),
         (rf'{API}/road_network', road_network.RoadNetworkHandler, opts),
         # waypoints
+        (rf'{API}/waypoints/save_current', waypoints.SaveCurrentWaypointHandler, opts),
         (rf'{API}/waypoints', waypoints.WaypointsHandler, opts),
         (rf'{API}/waypoints/([^/]+)', waypoints.WaypointHandler, opts),
         # navigation

@@ -143,6 +143,11 @@ class WaypointsHandler(BaseHandler):
         self.send({'waypoint': wp, 'source': source}, status=201)
 
 
+class SaveCurrentWaypointHandler(WaypointsHandler):
+    """POST /api/v1/waypoints/save_current — capture current robot pose as a named waypoint."""
+    pass
+
+
 class WaypointHandler(BaseHandler):
     def get(self, name: str) -> None:
         wp = self.opts['store'].get_waypoint(name, self.get_argument('map', None))
