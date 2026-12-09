@@ -805,6 +805,18 @@ class WifiStatusHandler(BaseHandler):
             connected = False
 
         hotspot_active = _setup_ap_active()
+        raw_wifi_ip = _get_wlan_ip('wlan0')
+        wifi_ip = (
+            raw_wifi_ip
+            if raw_wifi_ip and not raw_wifi_ip.startswith('10.42.0.') and not raw_wifi_ip.startswith('127.')
+            else ''
+        )
+        raw_eth_ip = _get_wlan_ip('eth0')
+        ethernet_ip = (
+            raw_eth_ip
+            if raw_eth_ip and not raw_eth_ip.startswith('10.42.0.') and not raw_eth_ip.startswith('127.')
+            else ''
+        )
         ap_ssid = ""
         ap_password = "navprosetup"
         try:
@@ -833,12 +845,18 @@ class WifiStatusHandler(BaseHandler):
             ip = ""
         elif ip.startswith("10.42.0."):
             ip = ""
+        if not ip and connected:
+            ip = wifi_ip or ethernet_ip
 
         self.send({
             'connected': connected,
             'ssid': ssid,
             'ip': ip,
             'interface': interface,
+            'wifi_connected': bool(wifi_ip) and not hotspot_active,
+            'wifi_ip': '' if hotspot_active else wifi_ip,
+            'ethernet_connected': bool(ethernet_ip),
+            'ethernet_ip': ethernet_ip,
             'hotspot_active': hotspot_active,
             'hotspot_ssid': ap_ssid,
             'hotspot_password': ap_password,
