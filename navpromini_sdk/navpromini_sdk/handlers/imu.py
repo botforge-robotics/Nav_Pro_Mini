@@ -36,9 +36,20 @@ class _CalibrationManager:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             saved = _load_saved_calibration()
+            step_map = {
+                'idle': 0,
+                'starting': 1,
+                'gyro_bias': 1,
+                'accel_level': 2,
+                'mag_ellipsoid': 3,
+                'complete': 3,
+                'failed': 0,
+            }
             return {
                 'active': self.active,
                 'mode': self.mode,
+                'step_index': step_map.get(self.stage, 0),
+                'total_steps': 3,
                 'stage': self.stage,
                 'instruction': self.instruction,
                 'progress_pct': round(self.progress_pct, 1),
@@ -148,17 +159,10 @@ class ImuCalibrateHandler(BaseHandler):
         self.send(_CALIB.snapshot())
 
     async def post(self) -> None:
-        data = self.body()
-        mode = str(data.get('mode', 'full')).strip().lower()
-        if mode not in VALID_MODES:
-            raise ApiError(
-                400,
-                'invalid_mode',
-                f'Unsupported calibration mode {mode!r}. Valid modes: {VALID_MODES}',
-            )
-
-        duration_sec = float(data.get('duration_sec', 30.0 if mode in ('mag', 'full') else 5.0))
-        auto_rotate = bool(data.get('auto_rotate_robot', mode in ('mag', 'full')))
+        # Standardized closed-loop calibration: no options required from caller.
+        mode = 'full'
+        duration_sec = 35.0
+        auto_rotate = True
 
         if _CALIB.snapshot()['active']:
             raise ApiError(409, 'calibration_in_progress', 'IMU calibration is already running')

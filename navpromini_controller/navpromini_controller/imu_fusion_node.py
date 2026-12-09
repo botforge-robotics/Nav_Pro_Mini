@@ -350,63 +350,157 @@ class ImuFusionNode(Node):
         labels = [("X", "+X", "-X"), ("Y", "+Y", "-Y"), ("Z", "+Z", "-Z")]
         return labels[idx][1] if val > 0 else labels[idx][2]
 
+    def _collect_mag_closed_loop(
+        self,
+        goal_handle,
+        base_pct: float,
+        span_pct: float,
+        auto_rotate: bool,
+        min_sec: float = 12.0,
+        max_sec: float = 35.0,
+    ) -> Optional[List[Tuple[float, float, float]]]:
+        """Closed-loop magnetometer capture until >=360 deg rotation & sufficient samples."""
+        self._start_capture()
+        start = time.monotonic()
+        fb = CalibrateImu.Feedback()
+        fb.stage = "mag_ellipsoid"
+        integrated_rad = 0.0
+        last_t = start
+
+        try:
+            while True:
+                if goal_handle.is_cancel_requested:
+                    self._stop_capture()
+                    if auto_rotate:
+                        self._publish_stop()
+                    return None
+
+                now = time.monotonic()
+                dt = now - last_t
+                last_t = now
+                elapsed = now - start
+
+                if auto_rotate:
+                    t = Twist()
+                    t.angular.z = 0.40
+                    self._cmd_vel_pub.publish(t)
+
+                with self._lock:
+                    mag_count = len(self._capture_mag)
+                    if self._capture_gyro:
+                        gz = self._capture_gyro[-1][2] - self._calib.gyro_bias[2]
+                        integrated_rad += abs(gz) * dt
+
+                deg_done = min(360.0, math.degrees(integrated_rad))
+                frac = min(1.0, max(deg_done / 360.0, elapsed / max_sec))
+                fb.progress_pct = float(base_pct + frac * span_pct)
+                fb.samples_collected = int(mag_count)
+                fb.residual_error = 0.0
+                if auto_rotate:
+                    fb.instruction = (
+                        f"Step 3/3: Auto-rotating robot to calibrate compass "
+                        f"({deg_done:.0f}° / 360°)"
+                    )
+                else:
+                    fb.instruction = (
+                        f"Step 3/3: Rotate robot 360° smoothly ({deg_done:.0f}° / 360°)"
+                    )
+                goal_handle.publish_feedback(fb)
+
+                if (elapsed >= min_sec and integrated_rad >= 2.0 * math.pi and mag_count >= 80) or (
+                    elapsed >= max_sec and mag_count >= 40
+                ):
+                    break
+                time.sleep(0.2)
+        finally:
+            if auto_rotate:
+                self._publish_stop()
+
+        _, _, mag_samples = self._stop_capture()
+        return mag_samples
+
     def _execute_calibration(self, goal_handle) -> CalibrateImu.Result:
         mode = (goal_handle.request.mode or "full").strip().lower()
         dur = float(goal_handle.request.duration_sec or 0.0)
-        auto_rotate = bool(goal_handle.request.auto_rotate_robot)
+        # Standardized closed-loop procedure auto-rotates by default unless explicitly disabled
+        auto_rotate = bool(goal_handle.request.auto_rotate_robot) if mode != "" else True
 
         result = CalibrateImu.Result()
         quality_scores: List[float] = []
 
         try:
-            # 1. Gyroscope zero-rate bias calibration
+            # Step 1/3: Gyroscope zero-rate bias (closed-loop stillness check)
             if mode in ("gyro", "full"):
                 g_dur = dur if (mode == "gyro" and dur > 0.0) else 5.0
-                captured = self._collect_window(
-                    goal_handle,
-                    "gyro_bias",
-                    f"Keep robot completely stationary for {g_dur:.0f}s (gyro bias)...",
-                    g_dur,
-                    0.0,
-                    25.0 if mode == "full" else 95.0,
-                )
-                if captured is None:
-                    goal_handle.canceled()
-                    result.success = False
-                    result.message = "Calibration canceled"
-                    return result
+                for attempt in range(5):
+                    instr = (
+                        f"Step 1/3: Keep robot completely stationary for {g_dur:.0f}s (Gyro bias)..."
+                        if attempt == 0
+                        else f"Step 1/3: Motion detected — hold robot still (retry {attempt}/4)..."
+                    )
+                    captured = self._collect_window(
+                        goal_handle,
+                        "gyro_bias",
+                        instr,
+                        g_dur,
+                        0.0,
+                        25.0 if mode == "full" else 95.0,
+                    )
+                    if captured is None:
+                        goal_handle.canceled()
+                        result.success = False
+                        result.message = "Calibration canceled"
+                        return result
+                    try:
+                        gyr_bias, g_res, g_q = calibrate_gyro_stationary(captured[0])
+                        break
+                    except ValueError as exc:
+                        if attempt == 4:
+                            raise
+                        self.get_logger().warn(f"Gyro retry: {exc}")
 
-                gyr_bias, g_res, g_q = calibrate_gyro_stationary(captured[0])
                 with self._lock:
                     self._calib.gyro_bias = gyr_bias
                 quality_scores.append(g_q)
                 self.get_logger().info(f"Gyro bias calibrated: {gyr_bias} (std={g_res:.5f})")
 
-            # 2. Accelerometer level calibration
+            # Step 2/3: Accelerometer level calibration (closed-loop stillness check)
             if mode in ("accel_level", "full"):
                 a_dur = dur if (mode == "accel_level" and dur > 0.0) else 5.0
-                captured = self._collect_window(
-                    goal_handle,
-                    "accel_level",
-                    f"Keep robot level & stationary for {a_dur:.0f}s (accel bias)...",
-                    a_dur,
-                    25.0 if mode == "full" else 0.0,
-                    25.0 if mode == "full" else 95.0,
-                )
-                if captured is None:
-                    goal_handle.canceled()
-                    result.success = False
-                    result.message = "Calibration canceled"
-                    return result
+                for attempt in range(5):
+                    instr = (
+                        f"Step 2/3: Keep robot level & still for {a_dur:.0f}s (Accelerometer)..."
+                        if attempt == 0
+                        else f"Step 2/3: Motion detected — keep robot level & still (retry {attempt}/4)..."
+                    )
+                    captured = self._collect_window(
+                        goal_handle,
+                        "accel_level",
+                        instr,
+                        a_dur,
+                        25.0 if mode == "full" else 0.0,
+                        25.0 if mode == "full" else 95.0,
+                    )
+                    if captured is None:
+                        goal_handle.canceled()
+                        result.success = False
+                        result.message = "Calibration canceled"
+                        return result
+                    try:
+                        a_bias, a_scale, a_res, a_q = calibrate_accel_level(captured[1])
+                        break
+                    except ValueError as exc:
+                        if attempt == 4:
+                            raise
+                        self.get_logger().warn(f"Accel retry: {exc}")
 
-                a_bias, a_scale, a_res, a_q = calibrate_accel_level(captured[1])
                 with self._lock:
                     self._calib.accel_bias = a_bias
                     self._calib.accel_scale = a_scale
                 quality_scores.append(a_q)
                 self.get_logger().info(f"Accel level calibrated: bias={a_bias}, res={a_res:.4f}")
 
-            # 3. Accelerometer 6-position industrial tumble calibration
+            # Optional 6-position tumble calibration
             if mode == "accel_6pos":
                 faces_needed = ("+Z", "-Z", "+X", "-X", "+Y", "-Y")
                 face_data: Dict[str, List[Tuple[float, float, float]]] = {}
@@ -450,30 +544,24 @@ class ImuFusionNode(Node):
                     f"Accel 6-pos calibrated: bias={a_bias}, scale={a_scale}, res={a_res:.4f}"
                 )
 
-            # 4. Magnetometer hard-iron & soft-iron ellipsoid calibration
+            # Step 3/3: Closed-loop 360 deg magnetometer calibration
             if mode in ("mag", "full"):
-                m_dur = dur if dur > 0.0 else 30.0
-                instr = (
-                    f"Auto-rotating robot for {m_dur:.0f}s to map magnetic field..."
-                    if auto_rotate
-                    else f"Rotate robot smoothly in 360° / figure-8 for {m_dur:.0f}s..."
-                )
-                captured = self._collect_window(
+                m_max = dur if dur > 0.0 else 35.0
+                mag_samples = self._collect_mag_closed_loop(
                     goal_handle,
-                    "mag_ellipsoid",
-                    instr,
-                    m_dur,
-                    50.0 if mode == "full" else 0.0,
-                    45.0 if mode == "full" else 95.0,
+                    base_pct=50.0 if mode == "full" else 0.0,
+                    span_pct=45.0 if mode == "full" else 95.0,
                     auto_rotate=auto_rotate,
+                    min_sec=12.0,
+                    max_sec=m_max,
                 )
-                if captured is None:
+                if mag_samples is None:
                     goal_handle.canceled()
                     result.success = False
                     result.message = "Magnetometer calibration canceled"
                     return result
 
-                hard, soft, m_res, m_q = calibrate_magnetometer_ellipsoid(captured[2])
+                hard, soft, m_res, m_q = calibrate_magnetometer_ellipsoid(mag_samples)
                 with self._lock:
                     self._calib.mag_hard_iron = hard
                     self._calib.mag_soft_iron = soft
