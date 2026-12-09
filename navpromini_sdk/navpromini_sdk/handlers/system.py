@@ -1104,6 +1104,12 @@ def _clean_map_directories() -> None:
         candidate_dirs.add(Path(ws) / 'build/navpromini_mapping/maps')
 
     for p in [
+        os.path.join(os.path.expanduser('~'), 'NavProMini_ws/src/navpromini_mapping/maps'),
+        os.path.join(os.path.expanduser('~'), 'NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps'),
+        os.path.join(os.path.expanduser('~'), 'NavProMini_ws/build/navpromini_mapping/maps'),
+        '/root/NavProMini_ws/src/navpromini_mapping/maps',
+        '/root/NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps',
+        '/root/NavProMini_ws/build/navpromini_mapping/maps',
         '/home/navpromini/NavProMini_ws/src/navpromini_mapping/maps',
         '/home/navpromini/NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps',
         '/home/navpromini/NavProMini_ws/build/navpromini_mapping/maps',
@@ -1140,17 +1146,23 @@ def _clean_map_directories() -> None:
 
 
 def _clean_dock_pose() -> None:
-    """Delete dock pose files across possible user homes."""
-    paths = [
-        Path(os.path.expanduser('~/.navpromini_dock_pose.json')),
-        Path('/home/navpromini/.navpromini_dock_pose.json'),
-        Path('/home/pi/.navpromini_dock_pose.json'),
-        Path('/root/.navpromini_dock_pose.json'),
+    """Delete all dock pose files (default and per-map) across possible user homes."""
+    dirs = [
+        Path(os.path.expanduser('~')),
+        Path('/home/navpromini'),
+        Path('/home/pi'),
+        Path('/root'),
     ]
-    for p in paths:
+    for d in dirs:
+        if not d.is_dir():
+            continue
         try:
-            if p.is_file():
-                p.unlink()
+            for p in d.glob('.navpromini_dock_pose*.json'):
+                try:
+                    if p.is_file():
+                        p.unlink()
+                except Exception:
+                    pass
         except Exception:
             pass
 

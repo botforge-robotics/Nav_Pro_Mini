@@ -502,6 +502,26 @@ class LaunchManager(Node):
                         deleted.append(fpath.name)
                     except Exception as e:
                         errors.append(f"Failed to delete {fpath.name}: {e}")
+            # Also clean mirror/stale copies in src/ or /root/ workspaces and per-map dock pose files
+            for mirror_dir in (
+                Path('/home/navpromini/NavProMini_ws/src/navpromini_mapping/maps'),
+                Path('/root/NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps'),
+                Path('/root/NavProMini_ws/src/navpromini_mapping/maps'),
+            ):
+                if mirror_dir.is_dir() and mirror_dir.resolve() != maps_dir.resolve():
+                    for fpath in mirror_dir.iterdir():
+                        if fpath.is_file() and (fpath.name.startswith(f"{prefix}_") or fpath.name.startswith(f"{prefix}.")):
+                            try:
+                                fpath.unlink()
+                            except Exception:
+                                pass
+            for dock_home in (Path('/home/navpromini'), Path('/root'), Path.home()):
+                dp = dock_home / f".navpromini_dock_pose_{prefix}.json"
+                if dp.is_file():
+                    try:
+                        dp.unlink()
+                    except Exception:
+                        pass
         except Exception as e:
             errors.append(f"Error reading {maps_dir}: {e}")
 

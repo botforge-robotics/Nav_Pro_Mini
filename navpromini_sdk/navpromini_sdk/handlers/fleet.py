@@ -76,9 +76,23 @@ def _dock_pose_files() -> dict[str, str]:
 def build_fleet_bundle_zip(store, *, map_dirs: Optional[list[str]] = None) -> tuple[bytes, dict]:
     """Build a verified fleet-cloning ZIP bundle excluding robot-unique identity/logs."""
     m_dirs = map_dirs if map_dirs is not None else _map_dirs()
-    # Collect newest version of each map artifact
+    # Authoritative directory: only export maps that exist in the primary live map dir
+    # (so orphaned/deleted files in secondary src/ or root/ overlays aren't resurrected).
+    primary_dir = m_dirs[0] if m_dirs else None
+    active_stems: set[str] = set()
+    if primary_dir and os.path.isdir(primary_dir):
+        try:
+            for fn in os.listdir(primary_dir):
+                if fn.endswith('.yaml') and '_' not in fn:
+                    active_stems.add(fn[:-5])
+        except OSError:
+            pass
+
     map_files: dict[str, str] = {}
-    for d in m_dirs:
+    scan_dirs = [primary_dir] if (primary_dir and map_dirs is None) else m_dirs
+    for d in scan_dirs:
+        if not d:
+            continue
         try:
             for fn in os.listdir(d):
                 if any(fn.endswith(ext) for ext in _MAP_EXTS):
@@ -89,7 +103,13 @@ def build_fleet_bundle_zip(store, *, map_dirs: Optional[list[str]] = None) -> tu
         except OSError:
             pass
 
-    dock_files = _dock_pose_files()
+    dock_files = {
+        fn: fp
+        for fn, fp in _dock_pose_files().items()
+        if fn == '.navpromini_dock_pose.json'
+        or not active_stems
+        or any(fn == f'.navpromini_dock_pose_{s}.json' for s in active_stems)
+    }
     fleet_db = store.export_fleet_data()
 
     motion_data: dict[str, Any] = {}
