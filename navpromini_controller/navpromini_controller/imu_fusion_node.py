@@ -99,6 +99,7 @@ class ImuFusionNode(Node):
             self._calib.axis_sign = axis_sign
 
         self._ahrs = MadgwickAHRS(beta=beta)
+        self._ahrs_has_mag_init = False
         self._lock = threading.Lock()
         self._last_imu_time: Optional[float] = None
         self._latest_raw_mag: Optional[Tuple[float, float, float]] = None
@@ -216,6 +217,11 @@ class ImuFusionNode(Node):
                 m_norm = math.sqrt(mag[0] * mag[0] + mag[1] * mag[1] + mag[2] * mag[2])
                 if m_norm < 15.0e-6 or m_norm > 120.0e-6:
                     mag_for_ahrs = None
+
+            # Snap AHRS yaw to magnetic heading on first valid mag sample (avoids 15s convergence ramp)
+            if not self._ahrs_has_mag_init and mag_for_ahrs is not None:
+                self._ahrs.reset_from_accel_mag(acc_t, mag_for_ahrs)
+                self._ahrs_has_mag_init = True
 
             qw, qx, qy, qz = self._ahrs.update(gyr_t, acc_t, mag_for_ahrs, dt)
 
@@ -587,6 +593,7 @@ class ImuFusionNode(Node):
             with self._lock:
                 saved = self._calib.save(self._calib_path)
                 self._ahrs.initialized = False
+                self._ahrs_has_mag_init = False
                 cal_snapshot = self._calib.to_dict()
 
             avg_q = float(sum(quality_scores) / max(len(quality_scores), 1))
