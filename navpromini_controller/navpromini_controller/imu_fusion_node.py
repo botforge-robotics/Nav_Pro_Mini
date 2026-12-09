@@ -103,6 +103,8 @@ class ImuFusionNode(Node):
         self._last_imu_time: Optional[float] = None
         self._latest_raw_mag: Optional[Tuple[float, float, float]] = None
         self._latest_cal_mag: Optional[Tuple[float, float, float]] = None
+        self._heading_sin_ema: Optional[float] = None
+        self._heading_cos_ema: Optional[float] = None
 
         # Calibration sample buffers (populated when calibration is active)
         self._capturing = False
@@ -213,10 +215,21 @@ class ImuFusionNode(Node):
             qw, qx, qy, qz = self._ahrs.update(gyr_t, acc_t, mag, dt)
 
             if mag is not None:
-                compass_yaw = tilt_compensated_heading(acc_t, mag, decl) + comp_off
-                compass_yaw = normalize_angle(compass_yaw)
+                raw_yaw = tilt_compensated_heading(acc_t, mag, decl) + comp_off
+                raw_yaw = normalize_angle(raw_yaw)
             else:
-                compass_yaw = quaternion_to_yaw((qw, qx, qy, qz))
+                raw_yaw = quaternion_to_yaw((qw, qx, qy, qz))
+
+            alpha = 0.08
+            s_val = math.sin(raw_yaw)
+            c_val = math.cos(raw_yaw)
+            if self._heading_sin_ema is None or self._heading_cos_ema is None:
+                self._heading_sin_ema = s_val
+                self._heading_cos_ema = c_val
+            else:
+                self._heading_sin_ema = (1.0 - alpha) * self._heading_sin_ema + alpha * s_val
+                self._heading_cos_ema = (1.0 - alpha) * self._heading_cos_ema + alpha * c_val
+            compass_yaw = normalize_angle(math.atan2(self._heading_sin_ema, self._heading_cos_ema))
 
         fused = Imu()
         fused.header.stamp = self.get_clock().now().to_msg()

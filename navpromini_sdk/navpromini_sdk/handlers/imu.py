@@ -14,6 +14,7 @@ from typing import Any, Optional
 from navpromini_imu_interfaces.action import CalibrateImu
 
 from .base import ApiError, BaseHandler
+from .roscall import ros_future
 
 VALID_MODES = ('gyro', 'accel_level', 'accel_6pos', 'mag', 'full')
 
@@ -168,7 +169,12 @@ class ImuCalibrateHandler(BaseHandler):
             raise ApiError(409, 'calibration_in_progress', 'IMU calibration is already running')
 
         client = self.bridge.act_imu_calibrate
-        if not client.wait_for_server(timeout_sec=2.0):
+        if not client.server_is_ready():
+            for _ in range(15):
+                if client.server_is_ready():
+                    break
+                await asyncio.sleep(0.1)
+        if not client.server_is_ready():
             raise ApiError(
                 503,
                 'imu_calibration_unavailable',
@@ -189,7 +195,7 @@ class ImuCalibrateHandler(BaseHandler):
 
         send_future = client.send_goal_async(goal, feedback_callback=_on_feedback)
         try:
-            gh = await asyncio.wait_for(asyncio.wrap_future(send_future), timeout=5.0)
+            gh = await ros_future(send_future, timeout=5.0)
         except Exception as exc:
             _CALIB.finish(error=f'Failed to send calibration goal: {exc}')
             raise ApiError(500, 'calibration_send_failed', str(exc))
@@ -223,7 +229,7 @@ class ImuCalibrateCancelHandler(BaseHandler):
             return
         try:
             cancel_fut = gh.cancel_goal_async()
-            await asyncio.wait_for(asyncio.wrap_future(cancel_fut), timeout=3.0)
+            await ros_future(cancel_fut, timeout=3.0)
             _CALIB.finish(error='Calibration canceled by user')
             self.send({'canceled': True, 'message': 'IMU calibration canceled'})
         except Exception as exc:
