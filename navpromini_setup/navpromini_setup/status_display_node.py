@@ -47,6 +47,7 @@ STATE_FX: dict[str, tuple[str, str]] = {
     'boot': ('NavProMini', 'solid,255,0,0'),
     'setup': ('Setup WiFi - pass: navprosetup', 'blink,255,160,0,400'),
     'joining': ('Connecting WiFi...', 'solid,0,120,255'),
+    'starting': ('Starting...', 'solid,0,120,255'),
     'ready': ('', 'solid,0,200,40'),
     'mapping': ('Mapping...', 'breathe,0,120,255,1500'),
     'nav': ('Nav ready', 'solid,0,200,40'),
@@ -479,6 +480,9 @@ class StatusDisplayNode(Node):
             return f'Setup WiFi  pw:{pw}  http://10.42.0.1/'
         if state == 'joining':
             return f'{name} - Connecting WiFi...' if name else 'Connecting WiFi...'
+        if state == 'starting':
+            ip = self._get_robot_ip()
+            return ip or name or default_text
         if state == 'ready':
             # Always show robot IP when everything is OK (never show 'Ready' text)
             ip = self._get_robot_ip()
@@ -514,7 +518,7 @@ class StatusDisplayNode(Node):
         # from Wi-Fi/config presence — see _sync_from_disk. Downgrading only
         # what's actually shown here, not self._state itself, keeps that
         # method's already-intricate hint/mtime race handling untouched.
-        display_state = 'boot' if state == 'ready' and not self._hardware_ready() else state
+        display_state = 'starting' if state == 'ready' and not self._hardware_ready() else state
         text, led = STATE_FX.get(display_state, STATE_FX['boot'])
         is_docking = (self._dock_status in DOCKING_STATES) or (display_state == 'docking' and self._dock_status not in ('charging', 'full', 'undocked'))
         if is_docking:
@@ -523,10 +527,10 @@ class StatusDisplayNode(Node):
         else:
             self._pending_text = self._oled_ascii(self._compose_text(display_state, text))[:192]
             # Priority is strictly based on lifecycle (Doc §1 & §6):
-            # Lifecycle takes top priority: boot (solid red), setup (amber), joining (cyan),
+            # Lifecycle takes top priority: boot (solid red), setup (amber), joining/starting (blue),
             # mapping (blue breathe), error (blink red), offline (grey).
             # ONLY after fully set up (ready/nav) does battery animation have priority when docked & charging.
-            if display_state in ('boot', 'setup', 'joining', 'mapping', 'error', 'offline'):
+            if display_state in ('boot', 'setup', 'joining', 'starting', 'mapping', 'error', 'offline'):
                 self._pending_led = led
             elif self._charge_shown == 'charging' or self._dock_status == 'charging':
                 # Docked & Charging -> Breathing Green (Doc §1)

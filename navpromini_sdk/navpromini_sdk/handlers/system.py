@@ -1258,10 +1258,10 @@ def _clean_netplan_wifi() -> None:
         return
     for f in netplan_dir.glob('*.yaml'):
         try:
-            # If it's a dynamic NM netplan file (like 90-NM-*.yaml) and not the setup AP, delete it directly
+            # Delete dynamic NM Wi-Fi netplan files (90-NM-*.yaml) while keeping setup AP and Ethernet profiles intact
             if f.name.startswith('90-NM-'):
                 text = f.read_text(encoding='utf-8')
-                if _SETUP_AP_CONN not in text:
+                if _SETUP_AP_CONN not in text and 'wifis' in text and 'ethernets' not in text:
                     f.unlink()
                     continue
             text = f.read_text(encoding='utf-8')
