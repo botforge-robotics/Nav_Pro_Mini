@@ -369,16 +369,90 @@ class ImuFusionNode(Node):
         labels = [("X", "+X", "-X"), ("Y", "+Y", "-Y"), ("Z", "+Z", "-Z")]
         return labels[idx][1] if val > 0 else labels[idx][2]
 
+    def _collect_stationary_until_confident(
+        self,
+        goal_handle,
+        stage: str,
+        label: str,
+        base_pct: float,
+        span_pct: float,
+        min_quality: float,
+        max_sem: float,
+        min_sec: float = 2.0,
+        max_sec: float = 15.0,
+    ) -> Optional[Tuple[List, List, List]]:
+        """Capture stationary samples until statistical confidence & accuracy converge."""
+        self._start_capture()
+        start = time.monotonic()
+        fb = CalibrateImu.Feedback()
+        fb.stage = stage
+        is_gyro = stage == "gyro_bias"
+
+        try:
+            while True:
+                if goal_handle.is_cancel_requested:
+                    self._stop_capture()
+                    return None
+
+                elapsed = time.monotonic() - start
+                with self._lock:
+                    pts = list(self._capture_gyro if is_gyro else self._capture_accel)
+
+                count = len(pts)
+                quality = 0.0
+                res = 0.0
+                confident = False
+
+                if count >= 40:
+                    try:
+                        if is_gyro:
+                            _, res, quality = calibrate_gyro_stationary(pts)
+                        else:
+                            _, _, res, quality = calibrate_accel_level(pts)
+                        sem = res / math.sqrt(count)
+                        confident = (
+                            elapsed >= min_sec
+                            and quality >= min_quality
+                            and sem <= max_sem
+                        )
+                    except ValueError:
+                        # Motion detected — reset buffer and keep waiting
+                        with self._lock:
+                            self._capture_gyro.clear()
+                            self._capture_accel.clear()
+                        quality = 0.0
+                        res = 9.9
+
+                frac = min(1.0, max(elapsed / max_sec, quality if confident else 0.9 * (quality / max(min_quality, 1e-6)) * min(1.0, elapsed / min_sec)))
+                fb.progress_pct = float(base_pct + min(1.0, frac) * span_pct)
+                fb.samples_collected = int(count)
+                fb.residual_error = float(res)
+                fb.instruction = (
+                    f"{label} (confidence {quality * 100.0:.0f}%, {count} samples)"
+                )
+                goal_handle.publish_feedback(fb)
+
+                if confident or (elapsed >= max_sec and count >= 40):
+                    break
+                time.sleep(0.25)
+        except Exception:
+            self._stop_capture()
+            raise
+
+        return self._stop_capture()
+
     def _collect_mag_closed_loop(
         self,
         goal_handle,
         base_pct: float,
         span_pct: float,
         auto_rotate: bool,
-        min_sec: float = 12.0,
-        max_sec: float = 35.0,
+        min_sec: float = 10.0,
+        max_sec: float = 40.0,
+        min_quality: float = 0.82,
+        max_rel_err: float = 0.07,
     ) -> Optional[List[Tuple[float, float, float]]]:
-        """Closed-loop magnetometer capture until >=360 deg rotation & sufficient samples."""
+        """Closed-loop magnetometer capture until >=360 deg spin AND fit confidence/accuracy converge."""
         self._start_capture()
         start = time.monotonic()
         fb = CalibrateImu.Feedback()
@@ -405,32 +479,44 @@ class ImuFusionNode(Node):
                     self._cmd_vel_pub.publish(t)
 
                 with self._lock:
-                    mag_count = len(self._capture_mag)
+                    mag_pts = list(self._capture_mag)
                     if self._capture_gyro:
                         gz = self._capture_gyro[-1][2] - self._calib.gyro_bias[2]
                         integrated_rad += abs(gz) * dt
 
+                mag_count = len(mag_pts)
                 deg_done = min(360.0, math.degrees(integrated_rad))
-                frac = min(1.0, max(deg_done / 360.0, elapsed / max_sec))
+                fit_quality = 0.0
+                rel_err = 0.0
+                confident = False
+
+                if elapsed >= min_sec and integrated_rad >= 2.0 * math.pi and mag_count >= 80:
+                    try:
+                        _, _, rel_err, fit_quality = calibrate_magnetometer_ellipsoid(mag_pts)
+                        confident = fit_quality >= min_quality and rel_err <= max_rel_err
+                    except ValueError:
+                        fit_quality = 0.0
+
+                rot_frac = min(1.0, deg_done / 360.0)
+                qual_frac = min(1.0, fit_quality / max(min_quality, 1e-6)) if integrated_rad >= 2.0 * math.pi else 0.0
+                frac = min(1.0, max(0.75 * rot_frac + 0.25 * qual_frac, elapsed / max_sec))
                 fb.progress_pct = float(base_pct + frac * span_pct)
                 fb.samples_collected = int(mag_count)
-                fb.residual_error = 0.0
-                if auto_rotate:
+                fb.residual_error = float(rel_err)
+                prefix = "Auto-rotating robot to calibrate compass" if auto_rotate else "Rotate robot 360° smoothly"
+                if fit_quality > 0.0:
                     fb.instruction = (
-                        f"Step 3/3: Auto-rotating robot to calibrate compass "
-                        f"({deg_done:.0f}° / 360°)"
+                        f"Step 3/3: {prefix} ({deg_done:.0f}° | fit confidence {fit_quality * 100.0:.0f}%)"
                     )
                 else:
                     fb.instruction = (
-                        f"Step 3/3: Rotate robot 360° smoothly ({deg_done:.0f}° / 360°)"
+                        f"Step 3/3: {prefix} ({deg_done:.0f}° / 360°)"
                     )
                 goal_handle.publish_feedback(fb)
 
-                if (elapsed >= min_sec and integrated_rad >= 2.0 * math.pi and mag_count >= 80) or (
-                    elapsed >= max_sec and mag_count >= 40
-                ):
+                if confident or (elapsed >= max_sec and mag_count >= 40):
                     break
-                time.sleep(0.2)
+                time.sleep(0.25)
         finally:
             if auto_rotate:
                 self._publish_stop()
@@ -448,22 +534,22 @@ class ImuFusionNode(Node):
         quality_scores: List[float] = []
 
         try:
-            # Step 1/3: Gyroscope zero-rate bias (closed-loop stillness check)
+            # Step 1/3: Gyroscope zero-rate bias (confidence-driven stillness check)
             if mode in ("gyro", "full"):
-                g_dur = dur if (mode == "gyro" and dur > 0.0) else 5.0
                 for attempt in range(5):
-                    instr = (
-                        f"Step 1/3: Keep robot completely stationary for {g_dur:.0f}s (Gyro bias)..."
+                    label = (
+                        "Step 1/3: Hold robot still — calibrating Gyro bias"
                         if attempt == 0
-                        else f"Step 1/3: Motion detected — hold robot still (retry {attempt}/4)..."
+                        else f"Step 1/3: Motion detected — hold still (retry {attempt}/4)"
                     )
-                    captured = self._collect_window(
+                    captured = self._collect_stationary_until_confident(
                         goal_handle,
                         "gyro_bias",
-                        instr,
-                        g_dur,
+                        label,
                         0.0,
                         25.0 if mode == "full" else 95.0,
+                        min_quality=0.90,
+                        max_sem=0.0015,
                     )
                     if captured is None:
                         goal_handle.canceled()
@@ -483,22 +569,22 @@ class ImuFusionNode(Node):
                 quality_scores.append(g_q)
                 self.get_logger().info(f"Gyro bias calibrated: {gyr_bias} (std={g_res:.5f})")
 
-            # Step 2/3: Accelerometer level calibration (closed-loop stillness check)
+            # Step 2/3: Accelerometer level calibration (confidence-driven stillness check)
             if mode in ("accel_level", "full"):
-                a_dur = dur if (mode == "accel_level" and dur > 0.0) else 5.0
                 for attempt in range(5):
-                    instr = (
-                        f"Step 2/3: Keep robot level & still for {a_dur:.0f}s (Accelerometer)..."
+                    label = (
+                        "Step 2/3: Keep robot level & still — calibrating Accelerometer"
                         if attempt == 0
-                        else f"Step 2/3: Motion detected — keep robot level & still (retry {attempt}/4)..."
+                        else f"Step 2/3: Motion detected — keep level & still (retry {attempt}/4)"
                     )
-                    captured = self._collect_window(
+                    captured = self._collect_stationary_until_confident(
                         goal_handle,
                         "accel_level",
-                        instr,
-                        a_dur,
+                        label,
                         25.0 if mode == "full" else 0.0,
                         25.0 if mode == "full" else 95.0,
+                        min_quality=0.88,
+                        max_sem=0.015,
                     )
                     if captured is None:
                         goal_handle.canceled()
