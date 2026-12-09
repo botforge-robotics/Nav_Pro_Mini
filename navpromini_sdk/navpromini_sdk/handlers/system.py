@@ -839,10 +839,17 @@ class WifiStatusHandler(BaseHandler):
             except Exception:
                 pass
 
-        if hotspot_active or not connected:
+        if hotspot_active and not ethernet_ip:
             connected = False
             ssid = ""
             ip = ""
+        elif not connected:
+            connected = False
+            ssid = ""
+            ip = ""
+        elif hotspot_active and ethernet_ip:
+            ssid = ""
+            ip = ethernet_ip
         elif ip.startswith("10.42.0."):
             ip = ""
         if not ip and connected:

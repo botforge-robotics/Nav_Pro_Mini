@@ -1206,11 +1206,30 @@ def main(argv: Optional[list[str]] = None) -> int:
     handler = make_handler(state)
     port = int(os.environ.get('NAVPRO_PROVISION_PORT', '80'))
     server = HTTPServer(('0.0.0.0', port), handler)
+    stop_watch = threading.Event()
+
+    def _watch_online() -> None:
+        while not stop_watch.wait(2.0):
+            if state.busy:
+                continue
+            if wifi_already_online():
+                print('Network online (wired/Wi-Fi) — leaving setup hotspot.')
+                try:
+                    _nmcli('connection', 'down', CONN_AP)
+                except Exception:  # noqa: BLE001
+                    pass
+                mark_display_ready()
+                maybe_restart_robot_units(force_restart=False)
+                server.shutdown()
+                return
+
+    threading.Thread(target=_watch_online, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print('provision portal stopped')
     finally:
+        stop_watch.set()
         server.server_close()
     return 0
 
