@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import math
 import os
 import numpy as np
 import yaml
 from navpromini_launch_manager_interfaces.srv import DeleteMap, GetMapList, LaunchWithArgs
 
+from ..map_postprocess import find_map_yaml_and_pgm, postprocess_occupancy_grid
 from .base import ApiError, BaseHandler
 from .roscall import call_service
 
@@ -176,6 +179,81 @@ def _align_map_to_compass(name: str, anchor_yaw: float) -> None:
         yaml.safe_dump(meta, f, sort_keys=False)
 
 
+def _rotate_saved_dock_pose(name: str, anchor_yaw: float) -> None:
+    """Rotate saved dock pose & recompute standoff directly wrt rotated dock pose."""
+    if abs(anchor_yaw) <= 0.01:
+        return
+    src_candidates = [
+        os.path.expanduser(f'~/.navpromini_dock_pose_{name}.json'),
+        f'/home/navpromini/.navpromini_dock_pose_{name}.json',
+        os.path.expanduser('~/.navpromini_dock_pose.json'),
+        '/home/navpromini/.navpromini_dock_pose.json',
+        '/root/.navpromini_dock_pose.json',
+    ]
+    dock = None
+    for p in src_candidates:
+        if os.path.isfile(p):
+            try:
+                with open(p, 'r', encoding='utf-8') as f:
+                    dock = json.load(f)
+                break
+            except Exception:
+                pass
+    if not isinstance(dock, dict) or 'x' not in dock or 'y' not in dock:
+        return
+    if dock.get('compass_aligned_map') == name:
+        return
+
+    c, s = math.cos(anchor_yaw), math.sin(anchor_yaw)
+    x0, y0 = float(dock['x']), float(dock['y'])
+    th0 = float(dock.get('theta', 0.0))
+    rx = c * x0 - s * y0
+    ry = s * x0 + c * y0
+    rth = math.atan2(math.sin(th0 + anchor_yaw), math.cos(th0 + anchor_yaw))
+
+    standoff = 0.70
+    dock['x'] = rx
+    dock['y'] = ry
+    dock['theta'] = rth
+    dock['qx'] = 0.0
+    dock['qy'] = 0.0
+    dock['qz'] = math.sin(rth * 0.5)
+    dock['qw'] = math.cos(rth * 0.5)
+    dock['standoff_x'] = rx + standoff * math.cos(rth)
+    dock['standoff_y'] = ry + standoff * math.sin(rth)
+    dock['standoff_theta'] = rth
+    dock['map'] = name
+    dock['compass_aligned_map'] = name
+    dock['compass_yaw'] = anchor_yaw
+
+    out_files = [
+        f'/home/navpromini/.navpromini_dock_pose_{name}.json',
+        os.path.expanduser(f'~/.navpromini_dock_pose_{name}.json'),
+        '/home/navpromini/.navpromini_dock_pose.json',
+        os.path.expanduser('~/.navpromini_dock_pose.json'),
+    ]
+    for fp in dict.fromkeys(out_files):
+        d = os.path.dirname(fp)
+        if not os.path.isdir(d):
+            continue
+        try:
+            with open(fp, 'w', encoding='utf-8') as f:
+                json.dump(dock, f, indent=2)
+        except OSError:
+            pass
+
+
+def _postprocess_map(name: str) -> dict:
+    """Run vacuum-style LiDAR noise removal and wall smoothing on saved map."""
+    yaml_path, pgm_path = find_map_yaml_and_pgm(name)
+    if not pgm_path:
+        return {'speckles_removed': 0, 'gaps_closed': 0, 'walls_smoothed': 0}
+    _, _, maxval, grid = _read_pgm(pgm_path)
+    cleaned, stats = postprocess_occupancy_grid(grid)
+    _write_pgm(pgm_path, cleaned, maxval=maxval)
+    return stats
+
+
 def _sync_map_files(name: str) -> None:
     """Ensure map files exist in both src and install share directories."""
     import shutil
@@ -243,9 +321,14 @@ async def save_map(bridge, store, name: str, overwrite: bool) -> dict:
         if anchor_yaw is not None:
             try:
                 _align_map_to_compass(name, anchor_yaw)
-                _sync_map_files(name)
+                _rotate_saved_dock_pose(name, anchor_yaw)
             except Exception as exc:
                 bridge.get_logger().warn(f'Compass map alignment skipped: {exc}')
+        try:
+            _postprocess_map(name)
+        except Exception as exc:
+            bridge.get_logger().warn(f'Map postprocess skipped: {exc}')
+        _sync_map_files(name)
         bridge.emit_event('map.saved', {'name': name})
         return {'saved': True, 'name': name}
     if already and overwrite:
@@ -255,9 +338,14 @@ async def save_map(bridge, store, name: str, overwrite: bool) -> dict:
         if anchor_yaw is not None:
             try:
                 _align_map_to_compass(name, anchor_yaw)
-                _sync_map_files(name)
+                _rotate_saved_dock_pose(name, anchor_yaw)
             except Exception as exc:
                 bridge.get_logger().warn(f'Compass map alignment skipped: {exc}')
+        try:
+            _postprocess_map(name)
+        except Exception as exc:
+            bridge.get_logger().warn(f'Map postprocess skipped: {exc}')
+        _sync_map_files(name)
         bridge.emit_event('map.saved', {'name': name, 'overwritten': True})
         return {'saved': True, 'name': name, 'overwritten': True}
     if already:
@@ -652,5 +740,70 @@ class MapRoadNetworkHandler(BaseHandler):
         store.delete_road_network(name)
         delete_roadnet_files(name)
         self.send({'deleted': True, 'map': name})
+
+
+class MapPostprocessHandler(BaseHandler):
+    """POST /api/v1/maps/<name>/postprocess — run vacuum-style noise & wall smoothing."""
+
+    async def post(self, name: str) -> None:
+        if not is_valid_base_map(name):
+            raise ApiError(400, 'invalid_map_name', f'Invalid map name {name!r}')
+        yaml_path, pgm_path = find_map_yaml_and_pgm(name)
+        if not yaml_path or not pgm_path:
+            raise ApiError(404, 'map_not_found', f'Map {name!r} not found')
+        stats = _postprocess_map(name)
+        _sync_map_files(name)
+        self.bridge.emit_event('map.updated', {'name': name, 'postprocess': stats})
+        self.send({'postprocessed': True, 'name': name, 'stats': stats})
+
+
+class MapGridHandler(BaseHandler):
+    """GET / PUT /api/v1/maps/<name>/grid — raw uint8 PGM grid for Map Editor."""
+
+    def get(self, name: str) -> None:
+        yaml_path, pgm_path = find_map_yaml_and_pgm(name)
+        if not yaml_path or not pgm_path:
+            raise ApiError(404, 'map_not_found', f'Map {name!r} not found')
+        with open(yaml_path, 'r', encoding='utf-8') as f:
+            meta = yaml.safe_load(f) or {}
+        w, h, _, arr = _read_pgm(pgm_path)
+        self.send({
+            'name': name,
+            'width': w,
+            'height': h,
+            'resolution': float(meta.get('resolution', 0.05)),
+            'origin': meta.get('origin', [0.0, 0.0, 0.0]),
+            'data_b64': base64.b64encode(arr.tobytes()).decode('ascii'),
+        })
+
+    def put(self, name: str) -> None:
+        yaml_path, pgm_path = find_map_yaml_and_pgm(name)
+        if not yaml_path or not pgm_path:
+            raise ApiError(404, 'map_not_found', f'Map {name!r} not found')
+        data = self.body()
+        w, h, maxval, arr = _read_pgm(pgm_path)
+
+        if 'data_b64' in data:
+            raw = base64.b64decode(str(data['data_b64']))
+            if len(raw) != w * h:
+                raise ApiError(400, 'size_mismatch', f'Expected {w * h} bytes, got {len(raw)}')
+            arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, w)).copy()
+        elif 'strokes' in data and isinstance(data['strokes'], list):
+            yy, xx = np.ogrid[:h, :w]
+            for st in data['strokes']:
+                cx = float(st.get('cx', 0))
+                cy = float(st.get('cy', 0))
+                rad = max(0.5, float(st.get('radius', 2.0)))
+                val = 0 if st.get('occupied', True) else 254
+                mask = (xx - cx) ** 2 + (yy - cy) ** 2 <= rad ** 2
+                arr[mask] = val
+        else:
+            raise ApiError(400, 'invalid_body', 'Provide data_b64 or strokes')
+
+        _write_pgm(pgm_path, arr, maxval=maxval)
+        _sync_map_files(name)
+        self.bridge.emit_event('map.updated', {'name': name, 'edited': True})
+        self.send({'saved': True, 'name': name, 'width': w, 'height': h})
+
 
 

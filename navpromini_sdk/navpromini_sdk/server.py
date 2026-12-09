@@ -126,6 +126,8 @@ def build_app(bridge: RosBridge, store: Store, opts: dict[str, Any]) -> tornado.
         (rf'{API}/maps/current/image', maps.CurrentMapImageHandler, opts),
         (rf'{API}/maps/current', maps.CurrentMapHandler, opts),
         (rf'{API}/maps/([^/]+)/activate', maps.ActivateMapHandler, opts),
+        (rf'{API}/maps/([^/]+)/postprocess', maps.MapPostprocessHandler, opts),
+        (rf'{API}/maps/([^/]+)/grid', maps.MapGridHandler, opts),
         (rf'{API}/maps/([^/]+)/zones/([^/]+)', maps.MapZoneHandler, opts),
         (rf'{API}/maps/([^/]+)/zones', maps.MapZonesHandler, opts),
         (rf'{API}/maps/([^/]+)/road_network', maps.MapRoadNetworkHandler, opts),
