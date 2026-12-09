@@ -1128,10 +1128,49 @@ def make_handler(state: PortalState):  # noqa: ANN201
     return Handler
 
 
+def ensure_eth_direct_profile() -> None:
+    """Ensure eth0 falls back to 10.42.1.1/24 (shared DHCP) when no router DHCP answers."""
+    try:
+        conf_dir = Path('/etc/NetworkManager/dnsmasq-shared.d')
+        conf_file = conf_dir / 'navpro-eth-direct.conf'
+        desired = 'dhcp-option=interface:eth0,3\ndhcp-option=interface:eth0,6\n'
+        if conf_dir.is_dir() and (not conf_file.is_file() or conf_file.read_text(encoding='utf-8') != desired):
+            conf_file.write_text(desired, encoding='utf-8')
+    except OSError:
+        pass
+
+    try:
+        r = _nmcli('-t', '-f', 'NAME', 'connection', 'show')
+        names = {line.strip() for line in (r.stdout or '').splitlines() if line.strip()}
+        if 'Wired connection 1' in names:
+            _nmcli(
+                'connection', 'modify', 'Wired connection 1',
+                'connection.autoconnect-priority', '10',
+                'ipv4.dhcp-timeout', '5',
+                'ipv4.may-fail', 'no',
+                'connection.autoconnect-retries', '1',
+            )
+        if 'navpro-eth-direct' not in names:
+            _nmcli(
+                'connection', 'add', 'type', 'ethernet',
+                'ifname', 'eth0',
+                'con-name', 'navpro-eth-direct',
+                'ipv4.method', 'shared',
+                'ipv4.addresses', '10.42.1.1/24',
+                'ipv6.method', 'disabled',
+                'connection.autoconnect', 'yes',
+                'connection.autoconnect-priority', '5',
+                'connection.autoconnect-retries', '0',
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     _ = argv
     serial = read_cpu_serial()
     print(f'NavPro Wi‑Fi setup starting (serial={serial})')
+    ensure_eth_direct_profile()
 
     # Only rule: skip hotspot if saved Wi‑Fi is online or a saved SSID is nearby.
     already_online = wifi_already_online()

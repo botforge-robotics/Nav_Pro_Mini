@@ -46,7 +46,7 @@ from navpromini_setup.robot_config import DEFAULT_ROBOT_PATH, config_path_presen
 STATE_FX: dict[str, tuple[str, str]] = {
     'boot': ('NavProMini', 'solid,255,0,0'),
     'setup': ('Setup WiFi - pass: navprosetup', 'blink,255,160,0,400'),
-    'joining': ('Connecting WiFi...', 'solid,0,200,220'),
+    'joining': ('Connecting WiFi...', 'solid,0,120,255'),
     'ready': ('', 'solid,0,200,40'),
     'mapping': ('Mapping...', 'breathe,0,120,255,1500'),
     'nav': ('Nav ready', 'solid,0,200,40'),
@@ -336,14 +336,14 @@ class StatusDisplayNode(Node):
         hint_live = self._read_hint_state()
 
         # Reality check: stay in setup if AP is running and site wifi is offline;
-        # otherwise leave setup if site wifi is online.
-        if self._setup_ap_really_up() and not self._wifi_site_online():
+        # otherwise leave setup/joining if site wifi/ethernet is online.
+        if self._setup_ap_really_up() and not self._wifi_site_online() and hint_live not in ('joining', 'error'):
             if self._state != 'setup':
                 self.get_logger().info('Setup AP is active and site Wi-Fi offline — display state → setup')
                 self._state = 'setup'
                 changed = True
-        elif self._state == 'setup' and not self._setup_ap_really_up() and self._wifi_site_online():
-            self.get_logger().info('Wi‑Fi online and no setup AP — display setup → ready')
+        elif self._state in ('setup', 'joining') and not self._setup_ap_really_up() and self._wifi_site_online():
+            self.get_logger().info(f'Network online and no setup AP — display {self._state} → ready')
             self._state = 'ready'
             try:
                 HINT_PATH.parent.mkdir(parents=True, exist_ok=True)
