@@ -90,10 +90,10 @@ def _setup_ap_active() -> bool:
 
     # Fast path: check wlan0 IP without spawning subprocess
     ip = _get_wlan_ip('wlan0')
-    if ip and not ip.startswith('10.42.') and not ip.startswith('127.'):
+    if ip and not ip.startswith('10.42.0.') and not ip.startswith('127.'):
         _setup_ap_cached = (False, now)
         return False
-    if ip and ip.startswith('10.42.'):
+    if ip and ip.startswith('10.42.0.'):
         _setup_ap_cached = (True, now)
         return True
 
@@ -113,17 +113,18 @@ def _setup_ap_active() -> bool:
 
 
 def _wifi_site_online() -> bool:
-    """True if Wi-Fi is connected to a real network with an IP. Fast non-blocking path."""
+    """True if Wi-Fi or Ethernet is connected to a real network with an IP."""
     global _wifi_site_cached
     now = time.monotonic()
     if now - _wifi_site_cached[1] < 10.0:
         return _wifi_site_cached[0]
 
-    # Fast path: if wlan0 has a non-AP IP, we are connected and online
-    ip = _get_wlan_ip('wlan0')
-    if ip and not ip.startswith('10.42.') and not ip.startswith('127.'):
-        _wifi_site_cached = (True, now)
-        return True
+    # Fast path: if wlan0 or eth0 has a non-AP IP, we are connected and online
+    for iface in ('wlan0', 'eth0'):
+        ip = _get_wlan_ip(iface)
+        if ip and not ip.startswith('10.42.0.') and not ip.startswith('127.'):
+            _wifi_site_cached = (True, now)
+            return True
 
     if _setup_ap_active():
         _wifi_site_cached = (False, now)
@@ -138,7 +139,9 @@ def _wifi_site_online() -> bool:
             if len(parts) < 4:
                 continue
             _dev, dtype, state, conn = parts[0], parts[1], parts[2], parts[3]
-            if dtype != 'wifi' or state != 'connected' or not conn or conn == _SETUP_AP_CONN:
+            if dtype not in ('wifi', 'ethernet') or state != 'connected' or not conn or conn == _SETUP_AP_CONN:
+                continue
+            if conn.startswith(_SETUP_AP_PREFIX):
                 continue
             result = True
             break
@@ -162,7 +165,7 @@ def _has_wifi_config() -> bool:
 def tick_lifecycle(bridge) -> None:
     global _lifecycle_cache, _failing_sources_last
 
-    if _setup_ap_active():
+    if not _wifi_site_online() and _setup_ap_active():
         state = 'PROVISIONING'
         detail = 'setup hotspot active — no Wi-Fi credentials configured yet'
     elif not _wifi_site_online():
@@ -791,7 +794,7 @@ class WifiStatusHandler(BaseHandler):
             ip_cmd = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=3)
             if ip_cmd.returncode == 0:
                 raw_ips = (ip_cmd.stdout or '').strip().split()
-                non_ap_ips = [a for a in raw_ips if a and not a.startswith('10.42.') and not a.startswith('127.')]
+                non_ap_ips = [a for a in raw_ips if a and not a.startswith('10.42.0.') and not a.startswith('127.')]
                 ip = non_ap_ips[0] if non_ap_ips else ""
         except Exception:
             pass
@@ -828,7 +831,7 @@ class WifiStatusHandler(BaseHandler):
             connected = False
             ssid = ""
             ip = ""
-        elif ip.startswith("10.42."):
+        elif ip.startswith("10.42.0."):
             ip = ""
 
         self.send({

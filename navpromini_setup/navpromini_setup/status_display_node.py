@@ -316,14 +316,14 @@ class StatusDisplayNode(Node):
                 if len(parts) < 4:
                     continue
                 _dev, dtype, state, conn = parts[0], parts[1], parts[2], parts[3]
-                if dtype != 'wifi' or state != 'connected':
+                if dtype not in ('wifi', 'ethernet') or state != 'connected':
                     continue
                 if not conn or conn == 'navpro-setup-ap':
                     continue
                 ip = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=3)
                 if ip.returncode == 0:
                     raw_ips = (ip.stdout or '').strip().split()
-                    non_ap_ips = [a for a in raw_ips if not a.startswith('10.42.') and not a.startswith('127.')]
+                    non_ap_ips = [a for a in raw_ips if not a.startswith('10.42.0.') and not a.startswith('127.')]
                     if non_ap_ips:
                         return True
         except Exception:  # noqa: BLE001
@@ -450,7 +450,7 @@ class StatusDisplayNode(Node):
             if r.returncode == 0 and r.stdout:
                 ips = r.stdout.strip().split()
                 for addr in ips:
-                    if not addr.startswith('127.') and not addr.startswith('10.42.'):
+                    if not addr.startswith('127.') and not addr.startswith('10.42.0.'):
                         return addr
                 if ips:
                     return ips[0]
