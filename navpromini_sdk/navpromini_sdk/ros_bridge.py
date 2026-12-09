@@ -58,6 +58,7 @@ from sensor_msgs.msg import BatteryState, CompressedImage, Imu, LaserScan
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Float64, String
 from std_srvs.srv import Empty, Trigger
 
+from navpromini_imu_interfaces.action import CalibrateImu
 from navpromini_launch_manager_interfaces.srv import (
     DeleteMap,
     GetMapList,
@@ -218,6 +219,8 @@ class RosBridge(Node):
         self.act_drive = ActionClient(self, DriveOnHeading, 'drive_on_heading',
                                       callback_group=cb)
         self.act_spin = ActionClient(self, Spin, 'spin', callback_group=cb)
+        self.act_imu_calibrate = ActionClient(
+            self, CalibrateImu, 'imu/calibrate', callback_group=cb)
 
         self.get_logger().info('SDK ROS bridge up')
 

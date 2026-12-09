@@ -28,6 +28,7 @@ from rclpy.executors import SingleThreadedExecutor
 from .client_hold import ClientHold, ModeState
 from .handlers import (
     docking,
+    imu,
     maps,
     media,
     missions,
@@ -163,6 +164,9 @@ def build_app(bridge: RosBridge, store: Store, opts: dict[str, Any]) -> tornado.
         (rf'{API}/motion/stop', motion.StopHandler, opts),
         (rf'{API}/motion/move', motion.MoveHandler, opts),
         (rf'{API}/motion/rotate', motion.RotateHandler, opts),
+        # imu & compass calibration
+        (rf'{API}/imu/calibrate/cancel', imu.ImuCalibrateCancelHandler, opts),
+        (rf'{API}/imu/calibrate', imu.ImuCalibrateHandler, opts),
         # missions
         (rf'{API}/missions', missions.MissionsHandler, opts),
         (rf'{API}/missions/status', missions.MissionStatusHandler, opts),
