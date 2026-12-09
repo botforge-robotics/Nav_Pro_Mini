@@ -449,7 +449,13 @@ class DockPoseHandler(BaseHandler):
     def put(self) -> None:
         data = self.body(('x', 'y'))
         x, y = float(data['x']), float(data['y'])
-        theta = float(data.get('theta', 0.0))
+        if bool(data.get('use_compass', False)) or 'compass_deg' in data:
+            from .navigation import compass_deg_to_enu_rad
+            c_deg = float(data.get('compass_deg', data.get('theta', 0.0))) % 360.0
+            theta = compass_deg_to_enu_rad(c_deg)
+        else:
+            theta = float(data.get('theta', 0.0))
+            c_deg = (90.0 - math.degrees(theta)) % 360.0
         standoff_dist = 0.70
         standoff_x = x + standoff_dist * math.cos(theta)
         standoff_y = y + standoff_dist * math.sin(theta)
@@ -463,6 +469,7 @@ class DockPoseHandler(BaseHandler):
             'x': x,
             'y': y,
             'theta': theta,
+            'compass_deg': round(c_deg, 2),
             'frame_id': 'map',
             'standoff_x': standoff_x,
             'standoff_y': standoff_y,

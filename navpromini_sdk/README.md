@@ -59,3 +59,16 @@ All NavProMini services (`navpro-sdk` on `:8090`, `rosbridge` on `:9090`, SSH on
   Returns persistent critical/warning logs over the last 15 days (`id`, `ts`, `severity`, `event`, `title`, `description`, `backend_log`, `data`) including localization dislocation, failed navigation, docking faults, sensor timeouts, and low battery alerts. Records older than 15 days are automatically pruned.
 - **`DELETE /api/v1/logs`** and **`POST /api/v1/logs/clean`**
   Cleans all stored logs (or pass `older_than_days` query/JSON field to prune logs older than N days) and returns `{cleaned: true, deleted: N}`.
+
+### 6. Fleet Backup, Export/Import ZIP & 4-Digit P2P Cloning
+Exports maps, waypoints, keepout/speed zones, road networks/lanes, dock/standoff poses, missions, schedules, and motion speeds — while excluding per-robot network IPs, IMU hardware calibration, and error logs. Cleanly replaces existing shared fleet data with automatic rollback on validation/write failure:
+- **`GET /api/v1/fleet/export`**: Downloads a SHA-256 verified `.zip` fleet bundle.
+- **`POST /api/v1/fleet/import`**: Imports from raw `.zip` bytes or `{"zip_b64": "..."}`.
+- **`POST /api/v1/fleet/master/start`**, **`GET /api/v1/fleet/master/status`**, **`POST /api/v1/fleet/master/stop`**: Starts/monitors/stops a 10-minute 4-digit PIN Master cloning session.
+- **`POST /api/v1/fleet/clone/apply`**: Body `{"code": "1234", "master_ip": "<optional>"}` — auto-discovers Master (or connects to `master_ip`), downloads the verified bundle, and clean-replaces the clone robot.
+
+### 7. Compass-Degree Navigation Goals & Dock Updates
+Compass bearing degrees use standard clockwise-from-North convention (`0° = North`, `90° = East`, `180° = South`, `270° = West`):
+- **`POST /api/v1/navigation/goto_compass`**: Body `{"x": 1.5, "y": 2.0, "theta": 90.0}` — navigates using `theta` in compass degrees (`0..360`).
+- **`POST /api/v1/navigation/goto`**: Accepts optional `"use_compass": true` (or `"compass_deg": 90.0`) to interpret `theta` as compass degrees instead of ENU radians.
+- **`PUT /api/v1/dock/pose`** & **`POST /api/v1/waypoints`**: Accepts optional `"use_compass": true` (or `"compass_deg"`) to set dock & standoff orientation using compass degrees and recompute standoff directly.

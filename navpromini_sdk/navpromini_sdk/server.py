@@ -29,6 +29,7 @@ from .client_hold import ClientHold, ModeState
 from . import error_logs
 from .handlers import (
     docking,
+    fleet,
     imu,
     logs,
     maps,
@@ -145,6 +146,7 @@ def build_app(bridge: RosBridge, store: Store, opts: dict[str, Any]) -> tornado.
         (rf'{API}/waypoints', waypoints.WaypointsHandler, opts),
         (rf'{API}/waypoints/([^/]+)', waypoints.WaypointHandler, opts),
         # navigation
+        (rf'{API}/navigation/goto_compass', navigation.GotoCompassHandler, opts),
         (rf'{API}/navigation/goto', navigation.GotoHandler, opts),
         (rf'{API}/navigation/route', navigation.RouteHandler, opts),
         (rf'{API}/navigation/status', navigation.StatusHandler, opts),
@@ -175,6 +177,14 @@ def build_app(bridge: RosBridge, store: Store, opts: dict[str, Any]) -> tornado.
         # persistent 15-day error & fault logs
         (rf'{API}/logs/clean', logs.LogsCleanHandler, opts),
         (rf'{API}/logs', logs.LogsHandler, opts),
+        # fleet backup, ZIP export/import, and 4-digit P2P master/clone
+        (rf'{API}/fleet/export', fleet.FleetExportHandler, opts),
+        (rf'{API}/fleet/import', fleet.FleetImportHandler, opts),
+        (rf'{API}/fleet/master/start', fleet.FleetMasterStartHandler, opts),
+        (rf'{API}/fleet/master/stop', fleet.FleetMasterStopHandler, opts),
+        (rf'{API}/fleet/master/status', fleet.FleetMasterStatusHandler, opts),
+        (rf'{API}/fleet/master/bundle', fleet.FleetMasterBundleHandler, opts),
+        (rf'{API}/fleet/clone/apply', fleet.FleetCloneApplyHandler, opts),
         # missions
         (rf'{API}/missions', missions.MissionsHandler, opts),
         (rf'{API}/missions/status', missions.MissionStatusHandler, opts),

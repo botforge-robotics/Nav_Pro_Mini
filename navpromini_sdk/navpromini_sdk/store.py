@@ -85,7 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_error_logs_ts ON error_logs(ts DESC);
 class Store:
     def __init__(self, path: Path = DEFAULT_PATH) -> None:
         self.path = Path(path)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # navpromini_sdk runs its own dedicated event loop thread + ROS
         # executor threads (see server.py); check_same_thread=False plus
@@ -424,4 +424,94 @@ class Store:
                 cutoff = time.time() - max(float(older_than_days), 0.0) * 86400.0
                 cur = self._conn.execute('DELETE FROM error_logs WHERE ts < ?', (cutoff,))
             return int(cur.rowcount or 0)
+
+    # -- fleet cloning export / atomic clean-replace import ------------------
+
+    def export_fleet_data(self) -> dict:
+        """Export shared fleet configuration (maps/waypoints/zones/lanes/missions/schedules).
+        Excludes robot-unique logs and hardware identity.
+        """
+        with self._lock:
+            wp_rows = self._conn.execute('SELECT map, name, data FROM waypoints').fetchall()
+            zn_rows = self._conn.execute('SELECT map, id, data FROM zones').fetchall()
+            rn_rows = self._conn.execute('SELECT map, data FROM road_networks').fetchall()
+            ms_rows = self._conn.execute('SELECT id, data FROM missions').fetchall()
+            sc_rows = self._conn.execute('SELECT id, data FROM schedules').fetchall()
+            cur_map = self.current_map()
+            ms = self.get_kv('motion_settings')
+            md = self.get_kv('motion_defaults')
+        return {
+            'current_map': cur_map,
+            'motion_settings': ms,
+            'motion_defaults': md,
+            'waypoints': [{'map': r[0], 'name': r[1], 'data': json.loads(r[2])} for r in wp_rows],
+            'zones': [{'map': r[0], 'id': r[1], 'data': json.loads(r[2])} for r in zn_rows],
+            'road_networks': [{'map': r[0], 'data': json.loads(r[1])} for r in rn_rows],
+            'missions': [{'id': r[0], 'data': json.loads(r[1])} for r in ms_rows],
+            'schedules': [{'id': r[0], 'data': json.loads(r[1])} for r in sc_rows],
+        }
+
+    def replace_fleet_data(self, payload: dict) -> dict:
+        """Atomically wipe old shared fleet tables and import new fleet data."""
+        wps = payload.get('waypoints', [])
+        zones = payload.get('zones', [])
+        roads = payload.get('road_networks', [])
+        missions = payload.get('missions', [])
+        schedules = payload.get('schedules', [])
+        cur_map = str(payload.get('current_map') or 'default')
+
+        with self._lock, self._conn:
+            self._conn.execute('DELETE FROM waypoints')
+            self._conn.execute('DELETE FROM zones')
+            self._conn.execute('DELETE FROM road_networks')
+            self._conn.execute('DELETE FROM missions')
+            self._conn.execute('DELETE FROM schedules')
+
+            for w in wps:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO waypoints (map, name, data) VALUES (?, ?, ?)',
+                    (w['map'], w['name'], json.dumps(w['data'])),
+                )
+            for z in zones:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO zones (map, id, data) VALUES (?, ?, ?)',
+                    (z['map'], z['id'], json.dumps(z['data'])),
+                )
+            for r in roads:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO road_networks (map, data) VALUES (?, ?)',
+                    (r['map'], json.dumps(r['data'])),
+                )
+            for m in missions:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO missions (id, data) VALUES (?, ?)',
+                    (m['id'], json.dumps(m['data'])),
+                )
+            for s in schedules:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO schedules (id, data) VALUES (?, ?)',
+                    (s['id'], json.dumps(s['data'])),
+                )
+            self._conn.execute(
+                'INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)',
+                ('current_map', cur_map),
+            )
+            if payload.get('motion_settings') is not None:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)',
+                    ('motion_settings', str(payload['motion_settings'])),
+                )
+            if payload.get('motion_defaults') is not None:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)',
+                    ('motion_defaults', str(payload['motion_defaults'])),
+                )
+        return {
+            'waypoints': len(wps),
+            'zones': len(zones),
+            'road_networks': len(roads),
+            'missions': len(missions),
+            'schedules': len(schedules),
+            'current_map': cur_map,
+        }
 

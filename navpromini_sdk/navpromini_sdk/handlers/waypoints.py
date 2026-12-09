@@ -42,7 +42,11 @@ class WaypointsHandler(BaseHandler):
         if has_x and has_y:
             try:
                 x, y = float(data['x']), float(data['y'])
-                theta = float(data.get('theta', 0.0))
+                if bool(data.get('use_compass', False)) or 'compass_deg' in data:
+                    from .navigation import compass_deg_to_enu_rad
+                    theta = compass_deg_to_enu_rad(float(data.get('compass_deg', data.get('theta', 0.0))))
+                else:
+                    theta = float(data.get('theta', 0.0))
             except (ValueError, TypeError) as e:
                 raise ApiError(400, 'invalid_field',
                                f'x, y, and theta must be numeric: {e}')

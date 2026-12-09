@@ -99,6 +99,12 @@ def find_nearest_road_node(store, x: float, y: float, max_distance: float = 50.0
         return None
 
 
+def compass_deg_to_enu_rad(deg: float) -> float:
+    """Convert compass bearing degrees (0=North, 90=East, CW+) to ROS ENU radians."""
+    rad = math.radians(90.0 - float(deg))
+    return math.atan2(math.sin(rad), math.cos(rad))
+
+
 def resolve_target(store, data: dict) -> dict:
     """Waypoint name, raw x/y/theta, or road network node ID -> a target dict. Shared by
     GotoHandler, RouteHandler, and the mission runner's navigate step (missions.py)."""
@@ -174,7 +180,12 @@ def resolve_target(store, data: dict) -> dict:
                        {'missing': missing})
     target['x'] = float(data['x'])
     target['y'] = float(data['y'])
-    target['theta'] = float(data.get('theta', 0.0))
+    if bool(data.get('use_compass', False)) or 'compass_deg' in data:
+        c_deg = float(data.get('compass_deg', data.get('theta', 0.0)))
+        target['theta'] = compass_deg_to_enu_rad(c_deg)
+        target['compass_deg'] = c_deg % 360.0
+    else:
+        target['theta'] = float(data.get('theta', 0.0))
     if target.get('routing_mode') == 'road_network' and target.get('goal_id') is None:
         nearest_id = find_nearest_road_node(store, target['x'], target['y'])
         if nearest_id is not None:
@@ -975,6 +986,30 @@ class GotoHandler(BaseHandler):
         # as the goal is accepted. Callers poll /navigation/status or watch the
         # event stream; holding the request open for a multi-minute drive would
         # tie up a connection and hit every proxy timeout in between.
+        self.opts['spawn'](await_navigate_result(self.bridge, handle, target))
+        self.send({'accepted': True, 'target': target}, status=202)
+
+
+class GotoCompassHandler(BaseHandler):
+    """Send a navigation goal with theta in compass bearing degrees (0=N, 90=E, 180=S, 270=W)."""
+
+    async def post(self) -> None:
+        data = self.body(('x', 'y'))
+        data['use_compass'] = True
+        target = resolve_target(self.opts['store'], data)
+
+        if TRACKER.state == 'active' and not data.get('replace', False):
+            raise ApiError(409, 'goal_active',
+                           'A navigation goal is already running. Cancel it, or '
+                           'resend with {"replace": true}.',
+                           {'current': TRACKER.snapshot()})
+        if TRACKER.state == 'active' and TRACKER.handle is not None:
+            try:
+                await ros_future(TRACKER.handle.cancel_goal_async(), timeout=2.0)
+            except Exception:
+                pass
+
+        handle = await send_navigate_goal(self.bridge, target, store=self.opts['store'])
         self.opts['spawn'](await_navigate_result(self.bridge, handle, target))
         self.send({'accepted': True, 'target': target}, status=202)
 
