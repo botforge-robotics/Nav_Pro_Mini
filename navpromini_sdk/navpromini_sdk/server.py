@@ -26,9 +26,11 @@ from geometry_msgs.msg import PoseStamped
 from rclpy.executors import SingleThreadedExecutor
 
 from .client_hold import ClientHold, ModeState
+from . import error_logs
 from .handlers import (
     docking,
     imu,
+    logs,
     maps,
     media,
     missions,
@@ -170,6 +172,9 @@ def build_app(bridge: RosBridge, store: Store, opts: dict[str, Any]) -> tornado.
         # imu & compass calibration
         (rf'{API}/imu/calibrate/cancel', imu.ImuCalibrateCancelHandler, opts),
         (rf'{API}/imu/calibrate', imu.ImuCalibrateHandler, opts),
+        # persistent 15-day error & fault logs
+        (rf'{API}/logs/clean', logs.LogsCleanHandler, opts),
+        (rf'{API}/logs', logs.LogsHandler, opts),
         # missions
         (rf'{API}/missions', missions.MissionsHandler, opts),
         (rf'{API}/missions/status', missions.MissionStatusHandler, opts),
@@ -356,6 +361,7 @@ def main(args=None) -> None:
     tornado.ioloop.PeriodicCallback(_check_ros_liveness, 2000).start()
 
     store = Store()
+    bridge.set_event_sink(lambda n, d: error_logs.record_event_log(store, bridge, n, d))
     loop = tornado.ioloop.IOLoop.current()
     zone_mgr = CostmapZoneManager(bridge, store)
     opts: dict[str, Any] = {
@@ -384,6 +390,7 @@ def main(args=None) -> None:
     bridge.create_timer(2.0, lambda: mode.reconcile_mode(bridge, opts['mode_state']))
     # Same cadence: AMCL-pose staleness -> localization.lost/recovered (doc §20).
     bridge.create_timer(2.0, lambda: mode.watch_localization(bridge, opts['mode_state']))
+    bridge.create_timer(5.0, bridge.watch_sensors)
     # GET /system/lifecycle is also a cache read — see system.tick_lifecycle.
     bridge.create_timer(2.0, lambda: system.tick_lifecycle(bridge))
     # 20s, not 2s like the timers above — a schedule is minute-granularity

@@ -121,6 +121,10 @@ class RosBridge(Node):
         self._charging_raw: Optional[bool] = None
         self._charging_since = 0.0
         self._charging_shown: Optional[bool] = None
+        self._event_sink: Optional[Callable[[str, Optional[dict]], None]] = None
+        self._start_mono = time.monotonic()
+        self._loc_dislocated = False
+        self._sensor_timed_out: set[str] = set()
 
         # --- telemetry subscriptions -------------------------------------
         sensor_qos = QoSProfile(
@@ -349,17 +353,46 @@ class RosBridge(Node):
 
     EVENT_KEY_PREFIX = 'event:'
 
+    def set_event_sink(self, sink: Optional[Callable[[str, Optional[dict]], None]]) -> None:
+        self._event_sink = sink
+
     def emit_event(self, name: str, data: Optional[dict] = None) -> None:
+        ts = time.time()
         self._put(f'{self.EVENT_KEY_PREFIX}{name}', {
             'event': name,
-            'timestamp': time.time(),
+            'timestamp': ts,
             'data': data or {},
         })
+        if self._event_sink is not None:
+            try:
+                sink_data = dict(data or {})
+                sink_data.setdefault('timestamp', ts)
+                self._event_sink(name, sink_data)
+            except Exception as exc:
+                self.get_logger().debug(f"Event sink error: {exc}")
         try:
             from .audio import handle_event_audio
             handle_event_audio(name, data)
         except Exception as exc:
             self.get_logger().debug(f"Event audio dispatcher error: {exc}")
+
+    def watch_sensors(self) -> None:
+        """Detect odom/scan stalls during autonomous operation and log recovery."""
+        if (time.monotonic() - self._start_mono) < 25.0:
+            return
+        for key, sensor_name in (('pose_odom', 'odometry'), ('scan', 'lidar')):
+            val, age = self.get_with_age(key)
+            if val is not None and age is not None and age > 5.0:
+                if sensor_name not in self._sensor_timed_out:
+                    self._sensor_timed_out.add(sensor_name)
+                    self.emit_event('sensor.timeout', {
+                        'sensor': sensor_name,
+                        'age_sec': round(age, 1),
+                    })
+            elif val is not None and age is not None and age < 2.0:
+                if sensor_name in self._sensor_timed_out:
+                    self._sensor_timed_out.discard(sensor_name)
+                    self.emit_event('sensor.recovered', {'sensor': sensor_name})
 
 
     def publish_mode(self, mode_name: str, map_name: str | None = None) -> None:
@@ -417,14 +450,30 @@ class RosBridge(Node):
     def _on_amcl(self, m: PoseWithCovarianceStamped) -> None:
         p = m.pose.pose.position
         cov = m.pose.covariance
+        cov_x = round(float(cov[0]), 4) if len(cov) > 0 else 0.0
+        cov_y = round(float(cov[7]), 4) if len(cov) > 7 else 0.0
+        cov_yaw = round(float(cov[35]), 4) if len(cov) > 35 else 0.0
         self._put('pose_map', {
             'x': round(p.x, 4), 'y': round(p.y, 4),
             'theta': round(yaw_of(m.pose.pose.orientation), 4),
             'frame': m.header.frame_id or 'map',
-            'cov_x': round(float(cov[0]), 4) if len(cov) > 0 else 0.0,
-            'cov_y': round(float(cov[7]), 4) if len(cov) > 7 else 0.0,
-            'cov_yaw': round(float(cov[35]), 4) if len(cov) > 35 else 0.0,
+            'cov_x': cov_x,
+            'cov_y': cov_y,
+            'cov_yaw': cov_yaw,
         })
+        if cov_x > 0.45 or cov_y > 0.45 or cov_yaw > 0.30:
+            if not self._loc_dislocated:
+                self._loc_dislocated = True
+                self.emit_event('localization.lost', {
+                    'message': (
+                        f'High localization uncertainty detected '
+                        f'(cov_x={cov_x:.3f}, cov_y={cov_y:.3f}, cov_yaw={cov_yaw:.3f}).'
+                    ),
+                    'cov_x': cov_x, 'cov_y': cov_y, 'cov_yaw': cov_yaw,
+                    'x': round(p.x, 4), 'y': round(p.y, 4),
+                })
+        elif cov_x < 0.15 and cov_y < 0.15 and cov_yaw < 0.12:
+            self._loc_dislocated = False
 
     _CHARGE = {0: 'unknown', 1: 'charging', 2: 'discharging',
                3: 'not_charging', 4: 'full'}

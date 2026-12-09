@@ -31,11 +31,13 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
 DEFAULT_PATH = Path(os.environ.get(
     'NAVPRO_SDK_DATA', os.path.expanduser('~/.navpromini_sdk.db')))
+LOG_RETENTION_DAYS = 15.0
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv (
@@ -66,6 +68,17 @@ CREATE TABLE IF NOT EXISTS road_networks (
     map   TEXT PRIMARY KEY,
     data  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS error_logs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          REAL NOT NULL,
+    severity    TEXT NOT NULL,
+    event       TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL,
+    backend_log TEXT NOT NULL,
+    data        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_error_logs_ts ON error_logs(ts DESC);
 """
 
 
@@ -84,7 +97,9 @@ class Store:
         self._conn.execute('PRAGMA synchronous=FULL')
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        self._last_prune_ts = 0.0
         self._migrate_from_json()
+        self.clear_error_logs(older_than_days=LOG_RETENTION_DAYS)
 
     def _migrate_from_json(self) -> None:
         """One-time import of the pre-SQLite JSON store, if present and this
@@ -314,7 +329,7 @@ class Store:
         return cur.rowcount > 0
 
     def wipe_all(self) -> None:
-        """Clear all stored tables (kv, waypoints, missions, schedules, zones, road_networks)."""
+        """Clear all stored tables (kv, waypoints, missions, schedules, zones, road_networks, error_logs)."""
         with self._lock, self._conn:
             self._conn.execute('DELETE FROM kv')
             self._conn.execute('DELETE FROM waypoints')
@@ -322,4 +337,91 @@ class Store:
             self._conn.execute('DELETE FROM schedules')
             self._conn.execute('DELETE FROM zones')
             self._conn.execute('DELETE FROM road_networks')
+            self._conn.execute('DELETE FROM error_logs')
+
+    # -- persistent error & fault logs (15-day retention) --------------------
+
+    def _auto_prune_locked(self, now_ts: float) -> None:
+        cutoff = now_ts - LOG_RETENTION_DAYS * 86400.0
+        self._conn.execute('DELETE FROM error_logs WHERE ts < ?', (cutoff,))
+        self._last_prune_ts = now_ts
+
+    def add_error_log(
+        self,
+        *,
+        ts: float,
+        severity: str,
+        event: str,
+        title: str,
+        description: str,
+        backend_log: str,
+        data: Optional[dict] = None,
+    ) -> int:
+        with self._lock, self._conn:
+            if ts - self._last_prune_ts > 300.0:
+                self._auto_prune_locked(ts)
+            cur = self._conn.execute(
+                'INSERT INTO error_logs (ts, severity, event, title, description, backend_log, data) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (
+                    float(ts),
+                    str(severity),
+                    str(event),
+                    str(title),
+                    str(description),
+                    str(backend_log),
+                    json.dumps(data or {}),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_error_logs(
+        self,
+        *,
+        days: float = LOG_RETENTION_DAYS,
+        severity: Optional[str] = None,
+        limit: int = 500,
+    ) -> list[dict]:
+        now_ts = time.time()
+        with self._lock, self._conn:
+            self._auto_prune_locked(now_ts)
+            cutoff = now_ts - min(max(days, 0.01), LOG_RETENTION_DAYS) * 86400.0
+            sql = (
+                'SELECT id, ts, severity, event, title, description, backend_log, data '
+                'FROM error_logs WHERE ts >= ?'
+            )
+            params: list = [cutoff]
+            if severity and severity.lower() != 'all':
+                sql += ' AND LOWER(severity) = ?'
+                params.append(severity.lower())
+            sql += ' ORDER BY ts DESC, id DESC LIMIT ?'
+            params.append(max(1, min(int(limit), 2000)))
+            rows = self._conn.execute(sql, params).fetchall()
+
+        out: list[dict] = []
+        for r in rows:
+            try:
+                parsed = json.loads(r[7])
+            except Exception:
+                parsed = {}
+            out.append({
+                'id': r[0],
+                'ts': r[1],
+                'severity': r[2],
+                'event': r[3],
+                'title': r[4],
+                'description': r[5],
+                'backend_log': r[6],
+                'data': parsed,
+            })
+        return out
+
+    def clear_error_logs(self, older_than_days: Optional[float] = None) -> int:
+        with self._lock, self._conn:
+            if older_than_days is None:
+                cur = self._conn.execute('DELETE FROM error_logs')
+            else:
+                cutoff = time.time() - max(float(older_than_days), 0.0) * 86400.0
+                cur = self._conn.execute('DELETE FROM error_logs WHERE ts < ?', (cutoff,))
+            return int(cur.rowcount or 0)
 

@@ -53,3 +53,9 @@ All NavProMini services (`navpro-sdk` on `:8090`, `rosbridge` on `:9090`, SSH on
 - **`POST /api/v1/waypoints/save_current`**
   Body: `{ "name": "pickup_1", "type": "waypoint" }` (optional `type`: `waypoint`, `dock`, `pickup`, `dropoff`, `home`).
   Captures the robot's current `map`-frame pose `(x, y, theta)` and stores it as a named waypoint.
+
+### 5. Persistent 15-Day Error & Fault Logs
+- **`GET /api/v1/logs?days=15&severity=all&limit=500`**
+  Returns persistent critical/warning logs over the last 15 days (`id`, `ts`, `severity`, `event`, `title`, `description`, `backend_log`, `data`) including localization dislocation, failed navigation, docking faults, sensor timeouts, and low battery alerts. Records older than 15 days are automatically pruned.
+- **`DELETE /api/v1/logs`** and **`POST /api/v1/logs/clean`**
+  Cleans all stored logs (or pass `older_than_days` query/JSON field to prune logs older than N days) and returns `{cleaned: true, deleted: N}`.
