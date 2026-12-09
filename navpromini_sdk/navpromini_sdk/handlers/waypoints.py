@@ -61,11 +61,23 @@ class WaypointsHandler(BaseHandler):
             x, y, theta = pose['x'], pose['y'], pose['theta']
             source = 'current_pose'
 
+        req_map = data.get('map')
+        is_dock_wp = (name == 'Charging Dock' or wp_type == 'dock' or 'standoff' in name.lower())
+        if not is_dock_wp:
+            from .docking import is_in_dock_lock_zone
+            if (source == 'current_pose' and self.bridge.is_in_dock_zone()) or is_in_dock_lock_zone(
+                self.bridge, store, x, y, req_map
+            ):
+                raise ApiError(
+                    400,
+                    'in_dock_lock_zone',
+                    'Cannot save a location inside the Dock Lock Zone.',
+                )
+
         wp = {'name': name, 'type': wp_type, 'x': x, 'y': y, 'theta': theta}
-        store.put_waypoint(wp, data.get('map'))
+        store.put_waypoint(wp, req_map)
 
         # If saving Charging Dock for the active map, sync to dock pose and topic
-        req_map = data.get('map')
         if (name == 'Charging Dock' or (wp_type == 'dock' and 'standoff' not in name.lower())) and (not req_map or req_map == store.current_map()):
             import json
             import math

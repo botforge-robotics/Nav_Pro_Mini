@@ -681,3 +681,83 @@ class DockDebugStreamHandler(BaseHandler):
         finally:
             if self.bridge and hasattr(self.bridge, 'release_video_stream'):
                 self.bridge.release_video_stream()
+
+
+def resolve_dock_pose_for_map(bridge, store, map_name: str | None = None) -> dict | None:
+    """Resolve active dock pose dict {'x', 'y', 'theta'} from store, disk, or bridge cache."""
+    target_map = map_name or (store.current_map() if store else None)
+    if store and target_map:
+        dock_wp = store.get_waypoint('Charging Dock', target_map)
+        if not dock_wp:
+            for wp in store.list_waypoints(target_map):
+                if wp.get('type') == 'dock' and 'standoff' not in wp.get('name', '').lower():
+                    dock_wp = wp
+                    break
+        if dock_wp and 'x' in dock_wp and 'y' in dock_wp:
+            return {
+                'x': float(dock_wp['x']),
+                'y': float(dock_wp['y']),
+                'theta': float(dock_wp.get('theta', 0.0)),
+            }
+
+    candidates = []
+    if target_map:
+        candidates.extend([
+            os.path.expanduser(f'~/.navpromini_dock_pose_{target_map}.json'),
+            f'/home/navpromini/.navpromini_dock_pose_{target_map}.json',
+            f'/root/.navpromini_dock_pose_{target_map}.json',
+        ])
+    if not map_name or (store and map_name == store.current_map()):
+        candidates.extend([
+            os.path.expanduser('~/.navpromini_dock_pose.json'),
+            '/home/navpromini/.navpromini_dock_pose.json',
+            '/root/.navpromini_dock_pose.json',
+        ])
+    for fp in candidates:
+        if os.path.isfile(fp):
+            try:
+                with open(fp, 'r') as f:
+                    d = json.load(f)
+                if target_map and d.get('map') and d.get('map') != target_map:
+                    continue
+                if 'x' in d and 'y' in d:
+                    th = d.get('theta')
+                    if th is None:
+                        th = 2.0 * math.atan2(float(d.get('qz', 0.0)), float(d.get('qw', 1.0)))
+                    return {'x': float(d['x']), 'y': float(d['y']), 'theta': float(th)}
+            except Exception:
+                pass
+
+    if bridge is not None:
+        cached = bridge.get('dock_pose')
+        if isinstance(cached, dict) and 'x' in cached and 'y' in cached:
+            return {
+                'x': float(cached['x']),
+                'y': float(cached['y']),
+                'theta': float(cached.get('theta', 0.0)),
+            }
+    return None
+
+
+def is_in_dock_lock_zone(
+    bridge,
+    store,
+    x: float,
+    y: float,
+    map_name: str | None = None,
+    standoff: float = 0.70,
+) -> bool:
+    """Match dock_manager_node._is_in_dock_zone bounding box:
+    x_rel in [-0.35, max(0.40, standoff - 0.10)) and |y_rel| <= max(0.60, standoff).
+    """
+    dock = resolve_dock_pose_for_map(bridge, store, map_name)
+    if dock is None:
+        return False
+    dx = float(x) - dock['x']
+    dy = float(y) - dock['y']
+    th = dock['theta']
+    x_rel = dx * math.cos(th) + dy * math.sin(th)
+    y_rel = -dx * math.sin(th) + dy * math.cos(th)
+    longitudinal_limit = max(0.40, standoff - 0.10)
+    lat_limit = max(0.60, standoff)
+    return (-0.35 <= x_rel < longitudinal_limit) and (abs(y_rel) <= lat_limit)

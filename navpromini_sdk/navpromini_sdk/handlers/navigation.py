@@ -968,6 +968,14 @@ class GotoHandler(BaseHandler):
     async def post(self) -> None:
         data = self.body()
         target = resolve_target(self.opts['store'], data)
+        if not data.get('allow_dock_zone', False) and target.get('type') != 'dock':
+            from .docking import is_in_dock_lock_zone
+            if is_in_dock_lock_zone(self.bridge, self.opts['store'], target['x'], target['y']):
+                raise ApiError(
+                    400,
+                    'in_dock_lock_zone',
+                    'Cannot send navigation goal inside the Dock Lock Zone.',
+                )
 
         if TRACKER.state == 'active' and not data.get('replace', False):
             raise ApiError(409, 'goal_active',
@@ -997,6 +1005,14 @@ class GotoCompassHandler(BaseHandler):
         data = self.body(('x', 'y'))
         data['use_compass'] = True
         target = resolve_target(self.opts['store'], data)
+        if not data.get('allow_dock_zone', False) and target.get('type') != 'dock':
+            from .docking import is_in_dock_lock_zone
+            if is_in_dock_lock_zone(self.bridge, self.opts['store'], target['x'], target['y']):
+                raise ApiError(
+                    400,
+                    'in_dock_lock_zone',
+                    'Cannot send navigation goal inside the Dock Lock Zone.',
+                )
 
         if TRACKER.state == 'active' and not data.get('replace', False):
             raise ApiError(409, 'goal_active',
