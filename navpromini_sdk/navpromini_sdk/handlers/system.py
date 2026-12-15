@@ -17,7 +17,7 @@ import tornado.ioloop
 
 from .base import ApiError, BaseHandler
 
-SDK_VERSION = '1.0.0'
+SDK_VERSION = '2.5.0'
 API_VERSION = 'v1'
 
 # How stale a stream may be before health calls it unhealthy. Generous
