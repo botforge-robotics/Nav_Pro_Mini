@@ -21,13 +21,14 @@ from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-AVAILABLE_WORLDS = ('empty', 'office', 'cafe')
+AVAILABLE_WORLDS = ('empty', 'office', 'cafe', 'playground')
 
-# Cafe Fuel model floor top ≈ 0.0948 + 0.19/2 = 0.19 m
+# Default spawns placed in docked position on the charging dock (dock x=-0.7 -> robot x=-0.52)
 WORLD_SPAWNS = {
-    'empty':  {'x': '0.0', 'y': '0.0',  'z': '0.06'},
-    'office': {'x': '0.0', 'y': '-6.5', 'z': '0.06'},   # lobby
-    'cafe':   {'x': '0.0', 'y': '-3.0', 'z': '0.28'},   # on cafe floor
+    'empty':      {'x': '-0.52',  'y': '0.0',  'z': '0.02', 'yaw': '0.0'},
+    'office':     {'x': '-0.52',  'y': '-6.5', 'z': '0.02', 'yaw': '0.0'},   # lobby dock
+    'cafe':       {'x': '-4.67',  'y': '-1.0', 'z': '0.21', 'yaw': '0.0'},   # on cafe floor dock resting against west wall (floor slab top = 0.19m)
+    'playground': {'x': '-1.64', 'y': '0.0', 'z': '0.02', 'yaw': '0.0'},   # playground home dock resting against west wall (dock x=-1.82 -> robot x=-1.64, 0.18m spacing)
 }
 
 
@@ -48,37 +49,72 @@ def _setup(context, *args, **kwargs):
 
     use_sim_time = LaunchConfiguration('use_sim_time')
     use_rviz = LaunchConfiguration('use_rviz')
-    x = LaunchConfiguration('x').perform(context)
-    y = LaunchConfiguration('y').perform(context)
-    z = LaunchConfiguration('z').perform(context)
-    yaw = LaunchConfiguration('yaw').perform(context)
+    x = LaunchConfiguration('x').perform(context).strip()
+    y = LaunchConfiguration('y').perform(context).strip()
+    z = LaunchConfiguration('z').perform(context).strip()
+    yaw = LaunchConfiguration('yaw').perform(context).strip()
 
-    # Dynamic spawn: apply world defaults when user left launch defaults
-    defaults_used = (x == '0.0' and y == '0.0' and z == '0.06')
-    if defaults_used:
-        spawn = WORLD_SPAWNS[world_name]
-        x, y, z = spawn['x'], spawn['y'], spawn['z']
-    elif world_name == 'cafe' and abs(float(z) - 0.06) < 1e-6:
-        # Even if x/y overridden, keep robot above cafe floor
-        z = WORLD_SPAWNS['cafe']['z']
+    # Dynamic spawn: apply world defaults when not specified by user
+    spawn = WORLD_SPAWNS[world_name]
+    if not x:
+        x = spawn['x']
+    if not y:
+        y = spawn['y']
+    if not z:
+        z = spawn['z']
+    elif world_name == 'cafe' and float(z) < 0.20:
+        # Keep robot above cafe floor slab (0.19m + 0.01m margin)
+        z = spawn['z']
+    if not yaw:
+        yaw = spawn.get('yaw', '0.0')
 
-    xacro_file = os.path.join(pkg_desc, 'urdf', 'NavProMini.xacro')
-    robot_description = ParameterValue(Command(['xacro ', xacro_file]), value_type=str)
+    xacro_file = os.path.join(pkg_desc, 'urdf', 'navpromini.xacro')
+
+    use_arm = LaunchConfiguration('use_arm').perform(context)
+    arm_z = LaunchConfiguration('arm_z').perform(context)
+
+    robot_description = ParameterValue(
+        Command([
+            'xacro ', xacro_file,
+            ' use_arm:=', use_arm,
+            ' arm_z:=', arm_z,
+        ]),
+        value_type=str,
+    )
 
     resource_paths = [
         str(Path(pkg_desc).parent.resolve()),
         str(Path(pkg_gazebo).parent.resolve()),
+        os.path.join(pkg_gazebo, 'models'),
+        str(Path(__file__).resolve().parent.parent / 'models'),
     ]
+
+    gui_plugin_paths = [
+        os.path.join(pkg_gazebo, 'plugins'),
+        str(Path(__file__).resolve().parent.parent / 'plugins'),
+    ]
+
+    headless = LaunchConfiguration('headless').perform(context).strip().lower() in ('true', '1')
+    gz_args = f'-s -r -v 1 {world_path}' if headless else f'-r -v 1 {world_path}'
 
     return [
         LogInfo(msg=[
             f'Launching world={world_name} spawn=({x}, {y}, {z}) '
             f'rviz={LaunchConfiguration("use_rviz").perform(context)} '
+            f'headless={headless} '
             f'file={world_path}'
         ]),
         AppendEnvironmentVariable(
             'GZ_SIM_RESOURCE_PATH',
             os.pathsep.join(resource_paths),
+        ),
+        AppendEnvironmentVariable(
+            'SDF_PATH',
+            os.pathsep.join(resource_paths),
+        ),
+        AppendEnvironmentVariable(
+            'GZ_GUI_PLUGIN_PATH',
+            os.pathsep.join(gui_plugin_paths),
         ),
         SetEnvironmentVariable(
             name='GZ_SIM_SYSTEM_PLUGIN_PATH',
@@ -89,7 +125,7 @@ def _setup(context, *args, **kwargs):
                 os.path.join(pkg_ros_gz_sim, 'launch', 'gz_sim.launch.py')
             ),
             launch_arguments={
-                'gz_args': f'-r -v 1 {world_path}',
+                'gz_args': gz_args,
             }.items(),
         ),
         Node(
@@ -109,6 +145,7 @@ def _setup(context, *args, **kwargs):
             executable='create',
             output='screen',
             arguments=[
+                '-world', world_name,
                 '-name', 'NavProMini',
                 '-topic', 'robot_description',
                 '-x', x,
@@ -131,6 +168,21 @@ def _setup(context, *args, **kwargs):
             output='screen',
         ),
         Node(
+            package='image_transport',
+            executable='republish',
+            name='camera_image_republisher',
+            parameters=[{
+                'in_transport': 'raw',
+                'out_transport': 'compressed',
+                'use_sim_time': use_sim_time,
+            }],
+            remappings=[
+                ('in', '/camera/image_raw'),
+                ('out/compressed', '/camera/image_raw/compressed'),
+            ],
+            output='screen',
+        ),
+        Node(
             package='rviz2',
             executable='rviz2',
             name='rviz2',
@@ -138,6 +190,14 @@ def _setup(context, *args, **kwargs):
             parameters=[{'use_sim_time': use_sim_time}],
             condition=IfCondition(use_rviz),
             output='screen',
+        ),
+        Node(
+            package='navpromini_teleop',
+            executable='arm_teleop',
+            name='arm_teleop_node',
+            output='screen',
+            parameters=[{'use_sim_time': use_sim_time}],
+            condition=IfCondition(LaunchConfiguration('use_arm')),
         ),
     ]
 
@@ -160,9 +220,24 @@ def generate_launch_description():
             description='Launch Gazebo companion RViz (default: false). '
                         'Use use_rviz:=true to enable.',
         ),
-        DeclareLaunchArgument('x', default_value='0.0'),
-        DeclareLaunchArgument('y', default_value='0.0'),
-        DeclareLaunchArgument('z', default_value='0.06'),
+        DeclareLaunchArgument(
+            'headless',
+            default_value='false',
+            description='Run Gazebo simulation headless (-s) without GUI',
+        ),
+        DeclareLaunchArgument('x', default_value=''),
+        DeclareLaunchArgument('y', default_value=''),
+        DeclareLaunchArgument('z', default_value=''),
         DeclareLaunchArgument('yaw', default_value='0.0'),
+        DeclareLaunchArgument(
+            'use_arm',
+            default_value='false',
+            description='Spawn robot with modular arm attachment (true/false)',
+        ),
+        DeclareLaunchArgument(
+            'arm_z',
+            default_value='0.0198',
+            description='Z offset of modular arm attachment above lidar in meters',
+        ),
         OpaqueFunction(function=_setup),
     ])

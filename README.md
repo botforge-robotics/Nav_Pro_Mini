@@ -15,6 +15,7 @@ ROS 2 **Jazzy** + Gazebo **Harmonic** workspace for the NavProMini differential-
 | `navpromini_navigation`       | Nav2 localization + navigation                                           |
 | `navpromini_controller`       | **Real robot:** micro-ROS agent, RPLidar, wheel odom, bringup            |
 | `navpromini_setup`            | Pi install, Wi‑Fi portal, systemd (robot / display / mission planner)    |
+| `navpromini_manipulation`     | Coordinated mobile manipulation, pick-and-place pipeline & CLI client    |
 | `navpromini_mission_planner`  | Launch wrappers for Mission Planner (`map` → `map_name`)                 |
 | `nav2_mission_planner`        | Companion services (`launch_with_args`, map list/delete, save map)       |
 | `nav2_mission_planner_interfaces` | Custom srv/action types for Mission Planner                          |
@@ -28,10 +29,11 @@ ROS 2 **Jazzy** + Gazebo **Harmonic** workspace for the NavProMini differential-
 | ------------ | -------------------------------------------------------------- |
 | Drive        | Differential drive                                             |
 | Wheel radius | **0.0325 m** (65 mm dia; URDF + firmware + odom)               |
-| Track        | **0.225 m** (22.5 cm; URDF + firmware + odom)                  |
+| Track        | **0.23 m** (23 cm; URDF + firmware + odom)                     |
 | Encoder      | **1470** ticks/rev → **≈7198.7** ticks/m                       |
 | Sim motors   | **10 kg·cm**, **300 RPM** (Nav2 capped ~0.4 m/s)               |
 | Lidar        | RPLIDAR A1M8 → `/scan`, frame `lidar_1`                        |
+| Camera       | Lenovo 300 FHD Webcam (1080p, 95° DFOV, rear-facing `-X` on `blc`) |
 | Control      | `/cmd_vel` (`geometry_msgs/Twist`)                             |
 | Encoders     | 420 ticks/rev → `/joint_states` (ESP32) → `/odom` (controller) |
 
@@ -40,12 +42,19 @@ ROS 2 **Jazzy** + Gazebo **Harmonic** workspace for the NavProMini differential-
 ```text
 map                         ← SLAM (mapping) or AMCL (navigation)
  └── odom                   ← Gazebo odom (sim) or wheel odom node (real)
-      └── base_link         ← robot base (+X forward)
-           ├── imu_link     ← QMI8658 (real)
-           └── chassis
-                ├── leftWheel_1 / rightWheel_1
-                ├── casterWheel_1, FLLC_1, FRLC_1, BLC_1, FC_1
-                └── lidar_1   ← LaserScan frame_id
+      └── base_footprint    ← root footprint (REP-120 compliant)
+           └── base_link    ← robot base (+X forward)
+                ├── imu_link     ← QMI8658 (real)
+                ├── leftWheel / rightWheel (aliases: leftWheel_1, rightWheel_1)
+                ├── [optional] arm_base_link (SO-ARM100 / SO101, use_arm:=true, directly parented to base_link)
+                │    └── shoulder_link → upper_arm_link → lower_arm_link → wrist_link → gripper_link → moving_jaw / gripper_frame_link (tool0)
+                └── case (alias: chassis)
+                     ├── flcl, flcr, cheeseplate, bc, fcr, fcl
+                     ├── blc
+                     │    └── camera_link (facing -X)
+                     │         └── camera_optical_frame (alias: camera_color_optical_frame)
+                     ├── lidar (alias: lidar_1)   ← LaserScan frame_id
+                     └── [optional] dock (alias: dock_1)
 ```
 
 ---
@@ -138,18 +147,21 @@ ros2 topic echo /battery/info --once
 
 | Argument          | Default      | Description                                             |
 | ----------------- | ------------ | ------------------------------------------------------- |
-| `world_name`      | `empty`      | `empty`                                                 |
+| `world_name`      | `empty`      | `empty`, `office`, `cafe`, `playground`                 |
 | `use_sim_time`    | `true`       | Use `/clock` from Gazebo                                |
 | `use_rviz`        | `false`      | Optional companion RViz (`navpromini_sim.rviz`)         |
-| `x` `y` `z` `yaw` | `0 0 0.06 0` | Spawn pose (world defaults applied if left at defaults) |
+| `x` `y` `z` `yaw` | `0 0 0.05 0` | Spawn pose (world defaults applied if left at defaults) |
+| `use_arm`         | `false`      | Spawn robot with modular arm attachment (true/false)    |
+| `arm_z`           | `0.05`       | Z offset of arm base above lidar in meters              |
 
 **World spawn defaults** (when x/y/z still `0,0,0.06`):
 
 | World    | x   | y    | z                           |
 | -------- | --- | ---- | --------------------------- |
-| `empty`  | 0.0 | 0.0  | 0.06                        |
-| `office` | 0.0 | -6.5 | 0.06                        |
-| `cafe`   | 0.0 | -3.0 | **0.28** (above cafe floor) |
+| `empty`      | 0.0    | 0.0  | 0.06                             |
+| `office`     | 0.0    | -6.5 | 0.06                             |
+| `cafe`       | 0.0    | -3.0 | **0.28** (above cafe floor)      |
+| `playground` | -10.57 | -5.0 | **0.02** (docked at charging dock against west wall) |
 
 **Nodes / includes**
 
@@ -167,6 +179,9 @@ ros2 launch navpromini_gazebo gazebo.launch.py world_name:=cafe
 
 # With Gazebo RViz
 ros2 launch navpromini_gazebo gazebo.launch.py world_name:=cafe use_rviz:=true
+
+# Mobile Manipulator Playground Arena (with SO101 Arm and RViz)
+ros2 launch navpromini_gazebo gazebo.launch.py world_name:=playground use_arm:=true use_rviz:=true
 ```
 
 ---
@@ -175,14 +190,20 @@ ros2 launch navpromini_gazebo gazebo.launch.py world_name:=cafe use_rviz:=true
 
 **Purpose:** RViz-only model check (no Gazebo).
 
-| Argument | Default | Description                  |
-| -------- | ------- | ---------------------------- |
-| `gui`    | `True`  | Joint state GUI vs plain JSP |
+| Argument  | Default | Description                                          |
+| --------- | ------- | ---------------------------------------------------- |
+| `gui`     | `True`  | Joint state GUI vs plain JSP                         |
+| `use_arm` | `false` | Spawn robot with modular arm attachment (true/false) |
+| `arm_z`   | `0.05`  | Z offset of arm base above lidar in meters           |
 
 **Nodes:** `robot_state_publisher`, `joint_state_publisher(_gui)`, `rviz2`
 
 ```bash
+# Default (without arm)
 ros2 launch navpromini_description display.launch.py
+
+# With modular arm attachment on top of LiDAR (adjustable arm_z)
+ros2 launch navpromini_description display.launch.py use_arm:=true arm_z:=0.05
 ```
 
 ---
@@ -334,6 +355,70 @@ ros2 launch navpromini_navigation localization.launch.py map_name:=cafe
 
 ---
 
+### 9. `navpromini_manipulation` → `manipulation.launch.py`
+
+**Purpose:** Coordinated mobile base navigation and SO101 6-DOF arm object manipulation (pick-and-place, wrist camera verification, and sorting).
+
+| Argument           | Default      | Description                                                        |
+| ------------------ | ------------ | ------------------------------------------------------------------ |
+| `use_sim_time`     | `true`       | Use simulation clock from Gazebo                                   |
+| `step_delay_sec`   | `1.6`        | Time interval between arm trajectory keypoints                     |
+| `enable_vision`    | `true`       | Enable gripper wrist camera perception & color verification        |
+| `start_navigation` | `false`      | Optionally bring up Nav2 stack automatically                       |
+| `map_name`         | `playground` | Occupancy grid map name to load in Nav2                            |
+
+```bash
+# 1. Launch Playground Arena with arm enabled
+ros2 launch navpromini_gazebo gazebo.launch.py world_name:=playground use_arm:=true use_rviz:=true
+
+# 2. Launch Navigation & Manipulation Executive
+# Option A: All-in-one (Nav2 stack + manipulation executive):
+ros2 launch navpromini_manipulation manipulation.launch.py use_sim_time:=true start_navigation:=true
+
+# Option B: Separate terminals:
+# Terminal 2 (Nav2):
+ros2 launch navpromini_navigation navigation.launch.py map_name:=playground use_sim_time:=true
+# Terminal 3 (Manipulation):
+ros2 launch navpromini_manipulation manipulation.launch.py use_sim_time:=true
+
+# 3. Trigger tasks via Example Mission or CLI client
+# One-Command Mission (Adapted from turtlebot3-lime-isaac-sim with photorealistic YCB models):
+# Default: Undock -> Pick Banana -> Place into Fruit Bowl -> Return to Dock & engage contacts
+ros2 run navpromini_manipulation mission
+
+# Or pick another target:
+ros2 run navpromini_manipulation mission --target apple --destination bowl
+ros2 run navpromini_manipulation mission --target banana2 --destination bowl
+
+# Or via CLI client:
+# Full Mobile Pick-and-Place:
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target banana --destination bowl
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target apple --destination bowl
+
+# Pick only:
+ros2 run navpromini_manipulation manipulation_client --action pick --target banana
+
+# Arm presets:
+ros2 run navpromini_manipulation manipulation_client --action home
+ros2 run navpromini_manipulation manipulation_client --action ready
+```
+
+---
+
+### 10. Direct Gazebo SDF Map Generator (`sdf_map_generator`)
+
+**Purpose:** Generate 2D Occupancy Grid Maps (`.pgm` + `.yaml`) directly from any Gazebo SDF world file without needing to manually drive the robot with SLAM.
+
+```bash
+# Generate map for playground world (saves to navpromini_navigation and mapping maps dirs)
+ros2 run navpromini_mapping sdf_map_generator --world playground
+
+# Or specify direct file and custom parameters:
+ros2 run navpromini_mapping sdf_map_generator --world cafe --resolution 0.05 --z-min 0.05 --z-max 0.45
+```
+
+---
+
 ## Topics (main)
 
 ### Simulation bridge (`ros_gz_bridge.yaml`)
@@ -413,6 +498,50 @@ ros2 launch navpromini_teleop joystick.launch.py
 ros2 launch navpromini_mapping slam.launch.py
 # drive around …
 ros2 launch navpromini_mapping map_saver.launch.py map_name:=cafe
+```
+
+### B2) Direct Gazebo World to Occupancy Grid Map Generator (Instant)
+
+Generate high-precision `.pgm` and `.yaml` maps directly from the Gazebo SDF collision geometry (no driving needed):
+
+```bash
+# Generate map directly from playground arena world
+ros2 run navpromini_mapping sdf_map_generator --world playground
+
+# Or for cafe / office:
+ros2 run navpromini_mapping sdf_map_generator --world cafe
+ros2 run navpromini_mapping sdf_map_generator --world office
+```
+
+### B3) Mobile Manipulation & Pick-and-Place (`navpromini_manipulation`)
+
+Autonomous mobile manipulation combining base navigation and SO101 6-DOF arm control (adapted from [turtlebot3-lime-isaac-sim](https://github.com/an-robotics/turtlebot3-lime-isaac-sim)):
+- **Authentic Lime Room & Photorealistic YCB Models**: 6m $\times$ 5m room with Pillar, Crate, Divider, and authentic textured 3D YCB models (`banana`, `bowl`, `mug`, `mustard_bottle`, plus secondary `target_cube_red` and `tray_red`).
+- **Mobile Navigation**: Automatically undocks from West wall dock ($x = -1.82\text{m}$, docked robot $x = -1.64\text{m}$), navigates between staging, pick locations, and sorting receptacles (using Nav2 if running, or autonomous odometry waypoint tracking).
+- **Perception**: Integrated gripper wrist camera (`/arm/wrist_camera/image_raw`) pitched $-90^\circ$ directly at the gripper jaws and floor workspace to visually verify target object presence and color.
+- **Orientation & Grasping**: Top-down floor grasp with gripper finger span aligned horizontally across objects (`wrist_roll = -1.571 rad`).
+- **Dual Grasp Verification**: Verifies physical resistance on gripper `/joint_states` and checks the wrist camera image for target color after lifting.
+- **Autonomous Docking Return**: Reverses from staging position straight into the charging contacts at `x = -1.64m` with lateral closed-loop stabilization holding `y = 0.0m` and `yaw = 0.0 rad`.
+
+```bash
+# Terminal 1: Launch Playground Arena with Mobile Manipulator (Arm + Wrist Camera)
+ros2 launch navpromini_gazebo gazebo.launch.py world_name:=playground use_arm:=true use_rviz:=true
+
+# Terminal 2: Start Mobile Manipulation Executive (with Nav2)
+ros2 launch navpromini_manipulation manipulation.launch.py use_sim_time:=true start_navigation:=true
+
+# Terminal 3: Run Example Mission (Undocks -> Picks Banana -> Places into Fruit Bowl -> Returns and docks):
+ros2 run navpromini_manipulation mission
+
+# Or pick Red Apple into Fruit Bowl:
+ros2 run navpromini_manipulation mission --target apple --destination bowl
+
+# Or via CLI client:
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target banana --destination bowl
+ros2 run navpromini_manipulation manipulation_client --action pick_and_place --target apple --destination bowl
+ros2 run navpromini_manipulation manipulation_client --action pick --target apple
+ros2 run navpromini_manipulation manipulation_client --action place --destination bowl
+ros2 run navpromini_manipulation manipulation_client --action home
 ```
 
 ### C) Navigate on a map
@@ -742,6 +871,45 @@ colcon build && source install/setup.bash
 
 ---
 
+## Onboard Touchscreen UI & CPU Load Optimization
+
+The physical robot display runs a portrait WebKitGTK kiosk UI (`navpromini_robot_ui`) rendered via X11. Because WebKit is a full web engine, it consumes **~75% to 90% of a single CPU core** and approximately **1 GB of RAM**.
+
+When operating headless, conducting intensive navigation benchmarking, or controlling the robot exclusively through the Mission Planner tablet/desktop GUI or mobile app, the Touchscreen UI can be disabled to dramatically reduce CPU load and thermal throttling:
+
+### 1. CLI Control (`navpro-screen`)
+
+A dedicated management utility is installed on the robot at `/usr/local/bin/navpro-screen`:
+
+```bash
+# Check status, active WebKit PIDs, and autostart state
+navpro-screen status
+
+# Disable Touchscreen UI on boot and kill running WebKit immediately (frees ~80-90% CPU)
+navpro-screen disable
+
+# Re-enable Touchscreen UI on boot and launch kiosk immediately on display :0
+navpro-screen enable
+
+# Temporarily stop WebKit without altering boot autostart
+navpro-screen stop
+
+# Manually launch Touchscreen UI
+navpro-screen start
+```
+
+### 2. REST API Control
+
+The Python SDK exposes dedicated endpoints to toggle or inspect the screen remotely:
+
+* **Get Status:** `GET http://<robot-ip>:8090/api/v1/system/screen`
+* **Change State:** `POST http://<robot-ip>:8090/api/v1/system/screen`
+  ```json
+  { "action": "disable" }   // Options: "disable", "enable", "start", "stop", "toggle"
+  ```
+
+---
+
 ## Notes
 
 - Cafe floor is raised; launch auto-spawns near `z≈0.28` for `world_name:=cafe`.
@@ -751,6 +919,12 @@ colcon build && source install/setup.bash
 - Nav2 motion limits (params): ~**0.4 m/s** linear, ~**1.5 rad/s** angular (velocity smoother).
 - Mission Planner uses Botforge **rosbridge** on the robot (`:9090`); do not install apt `ros-jazzy-rosbridge*`.
 - With `twist_mux`, Mission Planner teleop should publish **`/cmd_vel_teleop`** (unstamped `Twist`), not `/cmd_vel` directly.
+
+---
+
+## LAN Cable & SDK API Reference
+
+For direct Ethernet LAN cable setup (`10.42.1.1` direct PC-to-robot fallback & router DHCP) and the full list of NavProMini REST SDK endpoints (including IMU calibration, map post-processing, map grid editing, and save-current-location), see [`navpromini_sdk/README.md`](navpromini_sdk/README.md).
 
 ---
 

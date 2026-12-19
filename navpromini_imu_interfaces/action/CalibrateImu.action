@@ -1,0 +1,28 @@
+# Industrial-standard IMU calibration action for Accelerometer, Gyroscope & Magnetometer.
+#
+# Goal:
+#   mode: "gyro" | "accel_level" | "accel_6pos" | "mag" | "full"
+#   duration_sec: capture window (default: 5s for gyro/accel, 30s for mag)
+#   auto_rotate_robot: if true during "mag" calibration, publishes gentle cmd_vel
+#                      rotation so the robot sweeps 360+ degrees autonomously.
+string mode
+float32 duration_sec
+bool auto_rotate_robot
+---
+# Result:
+bool success
+string message
+float64[3] gyro_bias
+float64[3] accel_bias
+float64[3] accel_scale
+float64[3] mag_hard_iron
+float64[9] mag_soft_iron
+float32 quality_score
+string saved_path
+---
+# Feedback:
+string stage
+string instruction
+float32 progress_pct
+uint32 samples_collected
+float32 residual_error

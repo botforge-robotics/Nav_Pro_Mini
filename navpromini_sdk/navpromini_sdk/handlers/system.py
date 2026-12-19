@@ -17,7 +17,7 @@ import tornado.ioloop
 
 from .base import ApiError, BaseHandler
 
-SDK_VERSION = '1.0.0'
+SDK_VERSION = '2.5.0'
 API_VERSION = 'v1'
 
 # How stale a stream may be before health calls it unhealthy. Generous
@@ -90,10 +90,10 @@ def _setup_ap_active() -> bool:
 
     # Fast path: check wlan0 IP without spawning subprocess
     ip = _get_wlan_ip('wlan0')
-    if ip and not ip.startswith('10.42.') and not ip.startswith('127.'):
+    if ip and not ip.startswith('10.42.0.') and not ip.startswith('127.'):
         _setup_ap_cached = (False, now)
         return False
-    if ip and ip.startswith('10.42.'):
+    if ip and ip.startswith('10.42.0.'):
         _setup_ap_cached = (True, now)
         return True
 
@@ -113,17 +113,18 @@ def _setup_ap_active() -> bool:
 
 
 def _wifi_site_online() -> bool:
-    """True if Wi-Fi is connected to a real network with an IP. Fast non-blocking path."""
+    """True if Wi-Fi or Ethernet is connected to a real network with an IP."""
     global _wifi_site_cached
     now = time.monotonic()
     if now - _wifi_site_cached[1] < 10.0:
         return _wifi_site_cached[0]
 
-    # Fast path: if wlan0 has a non-AP IP, we are connected and online
-    ip = _get_wlan_ip('wlan0')
-    if ip and not ip.startswith('10.42.') and not ip.startswith('127.'):
-        _wifi_site_cached = (True, now)
-        return True
+    # Fast path: if wlan0 or eth0 has a non-AP IP, we are connected and online
+    for iface in ('wlan0', 'eth0'):
+        ip = _get_wlan_ip(iface)
+        if ip and not ip.startswith('10.42.0.') and not ip.startswith('127.'):
+            _wifi_site_cached = (True, now)
+            return True
 
     if _setup_ap_active():
         _wifi_site_cached = (False, now)
@@ -138,7 +139,9 @@ def _wifi_site_online() -> bool:
             if len(parts) < 4:
                 continue
             _dev, dtype, state, conn = parts[0], parts[1], parts[2], parts[3]
-            if dtype != 'wifi' or state != 'connected' or not conn or conn == _SETUP_AP_CONN:
+            if dtype not in ('wifi', 'ethernet') or state != 'connected' or not conn or conn == _SETUP_AP_CONN:
+                continue
+            if conn.startswith(_SETUP_AP_PREFIX):
                 continue
             result = True
             break
@@ -162,7 +165,7 @@ def _has_wifi_config() -> bool:
 def tick_lifecycle(bridge) -> None:
     global _lifecycle_cache, _failing_sources_last
 
-    if _setup_ap_active():
+    if not _wifi_site_online() and _setup_ap_active():
         state = 'PROVISIONING'
         detail = 'setup hotspot active — no Wi-Fi credentials configured yet'
     elif not _wifi_site_online():
@@ -633,6 +636,128 @@ class ToggleKeyboardHandler(BaseHandler):
             raise ApiError(500, 'keyboard_toggle_failed', str(exc))
 
 
+class TouchscreenKioskHandler(BaseHandler):
+    """Enable, disable, or query the onboard WebKit Touchscreen UI to reclaim CPU/RAM."""
+
+    FLAG_FILE = Path('/home/navpromini/.config/navpro_screen_disabled')
+    AUTOSTART_FILE = Path('/home/navpromini/.config/autostart/NavPro_Robot_Screen.desktop')
+
+    def get(self) -> None:
+        p = subprocess.run(['pgrep', '-f', 'navpromini_robot_ui_runner|WebKitWebProcess'], capture_output=True, text=True)
+        running = p.returncode == 0
+        pids = [int(x) for x in p.stdout.strip().split()] if running else []
+        enabled = not self.FLAG_FILE.is_file()
+
+        self.send({
+            'success': True,
+            'enabled': enabled,
+            'running': running,
+            'pids': pids,
+            'message': 'Touchscreen UI is active (~75-90% CPU load)' if running else 'Touchscreen UI is stopped (saving ~80-90% of 1 CPU core and ~1GB RAM)',
+        })
+
+    def post(self) -> None:
+        body = self.body()
+        action = body.get('action', 'toggle').lower()
+        launcher = Path('/home/navpromini/navpromini_robot_ui/start_robot_screen.sh')
+
+        if action == 'disable':
+            self.FLAG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            self.FLAG_FILE.touch(exist_ok=True)
+            if self.AUTOSTART_FILE.is_file():
+                try:
+                    txt = self.AUTOSTART_FILE.read_text()
+                    if 'Hidden=' in txt:
+                        self.AUTOSTART_FILE.write_text(txt.replace('Hidden=false', 'Hidden=true'))
+                    else:
+                        self.AUTOSTART_FILE.write_text(txt + '\nHidden=true\n')
+                except Exception:
+                    pass
+            subprocess.run(['pkill', '-9', '-f', 'navpromini_robot_ui_runner'], capture_output=True)
+            subprocess.run(['pkill', '-9', '-f', 'WebKitWebProcess'], capture_output=True)
+            subprocess.run(['pkill', '-9', '-f', 'NavProMiniRobotUI'], capture_output=True)
+            message = 'Touchscreen UI disabled on boot and stopped. CPU load reduced.'
+        elif action == 'enable':
+            if self.FLAG_FILE.is_file():
+                self.FLAG_FILE.unlink(missing_ok=True)
+            if self.AUTOSTART_FILE.is_file():
+                try:
+                    txt = self.AUTOSTART_FILE.read_text()
+                    self.AUTOSTART_FILE.write_text(txt.replace('Hidden=true', 'Hidden=false'))
+                except Exception:
+                    pass
+            if launcher.is_file():
+                subprocess.Popen([
+                    'sudo', '-u', 'navpromini',
+                    'DISPLAY=:0',
+                    'XAUTHORITY=/home/navpromini/.Xauthority',
+                    '/bin/bash', str(launcher)
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            message = 'Touchscreen UI enabled on boot and started.'
+        elif action == 'stop':
+            subprocess.run(['pkill', '-9', '-f', 'navpromini_robot_ui_runner'], capture_output=True)
+            subprocess.run(['pkill', '-9', '-f', 'WebKitWebProcess'], capture_output=True)
+            subprocess.run(['pkill', '-9', '-f', 'NavProMiniRobotUI'], capture_output=True)
+            message = 'Touchscreen UI temporarily stopped.'
+        elif action == 'start':
+            if launcher.is_file():
+                subprocess.Popen([
+                    'sudo', '-u', 'navpromini',
+                    'DISPLAY=:0',
+                    'XAUTHORITY=/home/navpromini/.Xauthority',
+                    '/bin/bash', str(launcher)
+                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            message = 'Touchscreen UI started.'
+        elif action == 'toggle':
+            if self.FLAG_FILE.is_file():
+                self.FLAG_FILE.unlink(missing_ok=True)
+                if self.AUTOSTART_FILE.is_file():
+                    try:
+                        txt = self.AUTOSTART_FILE.read_text()
+                        self.AUTOSTART_FILE.write_text(txt.replace('Hidden=true', 'Hidden=false'))
+                    except Exception:
+                        pass
+                if launcher.is_file():
+                    subprocess.Popen([
+                        'sudo', '-u', 'navpromini',
+                        'DISPLAY=:0',
+                        'XAUTHORITY=/home/navpromini/.Xauthority',
+                        '/bin/bash', str(launcher)
+                    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                message = 'Touchscreen UI enabled and started.'
+            else:
+                self.FLAG_FILE.parent.mkdir(parents=True, exist_ok=True)
+                self.FLAG_FILE.touch(exist_ok=True)
+                if self.AUTOSTART_FILE.is_file():
+                    try:
+                        txt = self.AUTOSTART_FILE.read_text()
+                        if 'Hidden=' in txt:
+                            self.AUTOSTART_FILE.write_text(txt.replace('Hidden=false', 'Hidden=true'))
+                        else:
+                            self.AUTOSTART_FILE.write_text(txt + '\nHidden=true\n')
+                    except Exception:
+                        pass
+                subprocess.run(['pkill', '-9', '-f', 'navpromini_robot_ui_runner'], capture_output=True)
+                subprocess.run(['pkill', '-9', '-f', 'WebKitWebProcess'], capture_output=True)
+                subprocess.run(['pkill', '-9', '-f', 'NavProMiniRobotUI'], capture_output=True)
+                message = 'Touchscreen UI disabled and stopped.'
+        else:
+            self.fail(400, 'invalid_action', f'Unknown action "{action}". Valid actions: enable, disable, start, stop, toggle')
+            return
+
+        time.sleep(0.5)
+        p = subprocess.run(['pgrep', '-f', 'navpromini_robot_ui_runner|WebKitWebProcess'], capture_output=True, text=True)
+        running = p.returncode == 0
+        enabled = not self.FLAG_FILE.is_file()
+        self.send({
+            'success': True,
+            'action': action,
+            'enabled': enabled,
+            'running': running,
+            'message': message,
+        })
+
+
 class WifiStatusHandler(BaseHandler):
     """GET /api/v1/system/wifi/status - returns Wi-Fi connection info and IP."""
     def get(self) -> None:
@@ -669,7 +794,7 @@ class WifiStatusHandler(BaseHandler):
             ip_cmd = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=3)
             if ip_cmd.returncode == 0:
                 raw_ips = (ip_cmd.stdout or '').strip().split()
-                non_ap_ips = [a for a in raw_ips if a and not a.startswith('10.42.') and not a.startswith('127.')]
+                non_ap_ips = [a for a in raw_ips if a and not a.startswith('10.42.0.') and not a.startswith('127.')]
                 ip = non_ap_ips[0] if non_ap_ips else ""
         except Exception:
             pass
@@ -680,6 +805,18 @@ class WifiStatusHandler(BaseHandler):
             connected = False
 
         hotspot_active = _setup_ap_active()
+        raw_wifi_ip = _get_wlan_ip('wlan0')
+        wifi_ip = (
+            raw_wifi_ip
+            if raw_wifi_ip and not raw_wifi_ip.startswith('10.42.0.') and not raw_wifi_ip.startswith('127.')
+            else ''
+        )
+        raw_eth_ip = _get_wlan_ip('eth0')
+        ethernet_ip = (
+            raw_eth_ip
+            if raw_eth_ip and not raw_eth_ip.startswith('10.42.0.') and not raw_eth_ip.startswith('127.')
+            else ''
+        )
         ap_ssid = ""
         ap_password = "navprosetup"
         try:
@@ -702,18 +839,31 @@ class WifiStatusHandler(BaseHandler):
             except Exception:
                 pass
 
-        if hotspot_active or not connected:
+        if hotspot_active and not ethernet_ip:
             connected = False
             ssid = ""
             ip = ""
-        elif ip.startswith("10.42."):
+        elif not connected:
+            connected = False
+            ssid = ""
             ip = ""
+        elif hotspot_active and ethernet_ip:
+            ssid = ""
+            ip = ethernet_ip
+        elif ip.startswith("10.42.0."):
+            ip = ""
+        if not ip and connected:
+            ip = wifi_ip or ethernet_ip
 
         self.send({
             'connected': connected,
             'ssid': ssid,
             'ip': ip,
             'interface': interface,
+            'wifi_connected': bool(wifi_ip) and not hotspot_active,
+            'wifi_ip': '' if hotspot_active else wifi_ip,
+            'ethernet_connected': bool(ethernet_ip),
+            'ethernet_ip': ethernet_ip,
             'hotspot_active': hotspot_active,
             'hotspot_ssid': ap_ssid,
             'hotspot_password': ap_password,
@@ -780,10 +930,47 @@ class WifiConnectHandler(BaseHandler):
             cmd.extend(['password', password])
 
         try:
+            self.bridge.emit_event('wifi.connecting', {'ssid': ssid})
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             if r.returncode == 0:
-                self.bridge.emit_event('wifi.connected', {'ssid': ssid})
-                self.send({'success': True, 'ssid': ssid, 'output': r.stdout})
+                try:
+                    from navpromini_setup.robot_config import (
+                        RobotConfig, load_robot_config, save_robot_config,
+                    )
+                    existing = load_robot_config()
+                    if existing is not None:
+                        save_robot_config(RobotConfig(
+                            name=existing.name,
+                            serial=existing.serial,
+                            wifi_ssid=ssid,
+                            timezone=existing.timezone,
+                            country_code=existing.country_code,
+                        ))
+                except Exception:  # noqa: BLE001
+                    pass
+                wifi_ip = _get_wlan_ip('wlan0') or ''
+                self.bridge.emit_event('wifi.connected', {'ssid': ssid, 'ip': wifi_ip})
+                self.send({
+                    'success': True,
+                    'ssid': ssid,
+                    'wifi_ip': wifi_ip,
+                    'output': r.stdout,
+                })
+                # Rebind DDS transports cleanly after Wi-Fi interface IP transitions.
+                try:
+                    subprocess.Popen(
+                        [
+                            'systemd-run', '--no-block', '--collect',
+                            f'--unit=navpro-wifi-rebind-{os.getpid()}',
+                            '/bin/bash', '-c',
+                            'sleep 2; systemctl restart navpro-robot navpro-display '
+                            'navpro-mission-planner navpro-sdk reeman-wrapper || true',
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except Exception:
+                    pass
             else:
                 raise ApiError(400, 'wifi_connect_failed', r.stderr or r.stdout or 'Failed to connect to Wi-Fi')
         except subprocess.TimeoutExpired:
@@ -961,6 +1148,12 @@ def _clean_map_directories() -> None:
         candidate_dirs.add(Path(ws) / 'build/navpromini_mapping/maps')
 
     for p in [
+        os.path.join(os.path.expanduser('~'), 'NavProMini_ws/src/navpromini_mapping/maps'),
+        os.path.join(os.path.expanduser('~'), 'NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps'),
+        os.path.join(os.path.expanduser('~'), 'NavProMini_ws/build/navpromini_mapping/maps'),
+        '/root/NavProMini_ws/src/navpromini_mapping/maps',
+        '/root/NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps',
+        '/root/NavProMini_ws/build/navpromini_mapping/maps',
         '/home/navpromini/NavProMini_ws/src/navpromini_mapping/maps',
         '/home/navpromini/NavProMini_ws/install/navpromini_mapping/share/navpromini_mapping/maps',
         '/home/navpromini/NavProMini_ws/build/navpromini_mapping/maps',
@@ -997,17 +1190,23 @@ def _clean_map_directories() -> None:
 
 
 def _clean_dock_pose() -> None:
-    """Delete dock pose files across possible user homes."""
-    paths = [
-        Path(os.path.expanduser('~/.navpromini_dock_pose.json')),
-        Path('/home/navpromini/.navpromini_dock_pose.json'),
-        Path('/home/pi/.navpromini_dock_pose.json'),
-        Path('/root/.navpromini_dock_pose.json'),
+    """Delete all dock pose files (default and per-map) across possible user homes."""
+    dirs = [
+        Path(os.path.expanduser('~')),
+        Path('/home/navpromini'),
+        Path('/home/pi'),
+        Path('/root'),
     ]
-    for p in paths:
+    for d in dirs:
+        if not d.is_dir():
+            continue
         try:
-            if p.is_file():
-                p.unlink()
+            for p in d.glob('.navpromini_dock_pose*.json'):
+                try:
+                    if p.is_file():
+                        p.unlink()
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -1059,10 +1258,10 @@ def _clean_netplan_wifi() -> None:
         return
     for f in netplan_dir.glob('*.yaml'):
         try:
-            # If it's a dynamic NM netplan file (like 90-NM-*.yaml) and not the setup AP, delete it directly
+            # Delete dynamic NM Wi-Fi netplan files (90-NM-*.yaml) while keeping setup AP and Ethernet profiles intact
             if f.name.startswith('90-NM-'):
                 text = f.read_text(encoding='utf-8')
-                if _SETUP_AP_CONN not in text:
+                if _SETUP_AP_CONN not in text and 'wifis' in text and 'ethernets' not in text:
                     f.unlink()
                     continue
             text = f.read_text(encoding='utf-8')
@@ -1117,6 +1316,10 @@ def _perform_factory_reset(bridge, store, reboot=True, forget_wifi=True, clear_d
         bridge.get_logger().info("[FACTORY RESET]: Wiping store tables (waypoints, missions, schedules)...")
         try:
             store.wipe_all()
+            store.set_kv('setup_dismissed', 'false')
+            store.set_kv('setup_completed', 'false')
+            store.set_kv('setup_step', '1')
+            store.set_kv('setup_dismissed_at', '0')
         except Exception as e:
             bridge.get_logger().error(f"[FACTORY RESET]: Failed wiping store: {e}")
 
@@ -1286,10 +1489,10 @@ def _get_ui_git_info(ui_dir: Path, target_branch: str | None = None) -> dict:
         if r.returncode == 0 and r.stdout.strip():
             info['branch'] = r.stdout.strip()
 
-        tb = target_branch if target_branch == 'main' else 'main'
+        tb = target_branch or info.get('branch') or 'dev'
         info['target_branch'] = tb
         info['remote_branch'] = f'origin/{tb}'
-        info['branches_available'] = ['main']
+        info['branches_available'] = ['dev', 'main']
 
         r = subprocess.run(['git', '-c', 'safe.directory=*', '-C', str(ui_dir), 'log', '-1', '--format=%H%n%h%n%s%n%ci'],
                            capture_output=True, text=True, timeout=3)
@@ -1358,7 +1561,7 @@ class AppUpdateCheckHandler(BaseHandler):
             'latest_version': cur_ver,
             'update_available': git_info['commits_behind'] > 0,
             'update_type': 'git' if git_info['has_git'] else 'appimage',
-            'branch': 'main',
+            'branch': git_info.get('target_branch', 'dev'),
             'current_branch': git_info['branch'],
             'current_commit': git_info['current_commit'],
             'current_commit_short': git_info['current_commit_short'],
@@ -1368,8 +1571,8 @@ class AppUpdateCheckHandler(BaseHandler):
             'latest_commit_short': git_info['latest_commit_short'],
             'commits_behind': git_info['commits_behind'],
             'changelog': git_info['changelog'],
-            'branches_available': ['main'],
-            'release_name': f"main ({git_info['latest_commit_short'] or cur_ver})",
+            'branches_available': git_info.get('branches_available', ['dev', 'main']),
+            'release_name': f"{git_info.get('target_branch', 'dev')} ({git_info['latest_commit_short'] or cur_ver})",
             'release_notes': "\n".join(git_info['changelog']) if git_info['changelog'] else '',
             'download_url': None,
             'asset_name': None,
@@ -1641,6 +1844,94 @@ class AppUpdateRollbackHandler(BaseHandler):
             self.send({'status': 'rolled_back', 'message': 'Restored previous AppImage backup and restarted'})
         except Exception as e:
             raise ApiError(500, 'rollback_failed', str(e))
+
+
+# -----------------------------------------------------------------------------
+# Robot Setup Wizard / Onboarding Flow
+# -----------------------------------------------------------------------------
+
+class SetupHandler(BaseHandler):
+    """GET /api/v1/system/setup - read onboarding / setup state.
+       POST /api/v1/system/setup - update onboarding step or state."""
+
+    def get(self) -> None:
+        if _setup_ap_active():
+            self.send({
+                'dismissed': False,
+                'completed': False,
+                'step': 1,
+                'hotspot_active': True,
+                'dismissed_at': 0.0,
+            })
+            return
+
+        store = self.opts.get('store')
+        dismissed = False
+        completed = False
+        step = 1
+        dismissed_at = 0.0
+        if store:
+            dismissed = store.get_kv('setup_dismissed') == 'true'
+            completed = store.get_kv('setup_completed') == 'true'
+            try:
+                step = int(store.get_kv('setup_step') or '1')
+            except ValueError:
+                step = 1
+            try:
+                dismissed_at = float(store.get_kv('setup_dismissed_at') or '0')
+            except ValueError:
+                dismissed_at = 0.0
+
+        self.send({
+            'dismissed': dismissed,
+            'completed': completed,
+            'step': step,
+            'hotspot_active': False,
+            'dismissed_at': dismissed_at,
+        })
+
+    def post(self) -> None:
+        store = self.opts.get('store')
+        data = self.body()
+        dismissed = data.get('dismissed')
+        completed = data.get('completed')
+        step = data.get('step')
+
+        if store:
+            if dismissed is not None:
+                store.set_kv('setup_dismissed', 'true' if dismissed else 'false')
+            if completed is not None:
+                store.set_kv('setup_completed', 'true' if completed else 'false')
+            if step is not None:
+                store.set_kv('setup_step', str(step))
+                if step < 3 and dismissed is None:
+                    store.set_kv('setup_dismissed', 'false')
+                    store.set_kv('setup_completed', 'false')
+
+        payload = {
+            'dismissed': store.get_kv('setup_dismissed') == 'true' if store else bool(dismissed),
+            'completed': store.get_kv('setup_completed') == 'true' if store else bool(completed),
+            'step': int(store.get_kv('setup_step') or '1') if store else (step or 1),
+        }
+        self.bridge.emit_event('setup.updated', payload)
+        if payload['dismissed']:
+            self.bridge.emit_event('setup.dismissed', payload)
+        self.send({'status': 'ok', **payload})
+
+
+class SetupDismissHandler(BaseHandler):
+    """POST /api/v1/system/setup/dismiss - dismiss setup wizard immediately."""
+
+    def post(self) -> None:
+        store = self.opts.get('store')
+        now_ts = time.time()
+        if store:
+            store.set_kv('setup_dismissed', 'true')
+            store.set_kv('setup_completed', 'true')
+            store.set_kv('setup_dismissed_at', str(now_ts))
+        self.bridge.emit_event('setup.dismissed', {'dismissed': True, 'completed': True, 'dismissed_at': now_ts})
+        self.send({'status': 'ok', 'dismissed': True, 'completed': True, 'dismissed_at': now_ts})
+
 
 
 

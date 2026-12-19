@@ -7,6 +7,7 @@ slam_toolbox uses TRANSIENT_LOCAL durability — map_saver must match.
 
 import os
 
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -18,13 +19,17 @@ from launch.actions import (
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 
-MAPS_DIR = os.path.join(
-    os.path.expanduser('~'),
-    'NavProMini_ws',
-    'src',
-    'navpromini_mapping',
-    'maps',
-)
+
+def _resolve_maps_dir() -> str:
+    """Resolve the active navpromini_mapping/maps share directory."""
+    try:
+        return os.path.join(get_package_share_directory('navpromini_mapping'), 'maps')
+    except Exception:
+        ws = os.environ.get('NAVPRO_WS') or os.path.join(os.path.expanduser('~'), 'NavProMini_ws')
+        return os.path.join(ws, 'src', 'navpromini_mapping', 'maps')
+
+
+MAPS_DIR = _resolve_maps_dir()
 
 
 def _setup(context, *args, **kwargs):

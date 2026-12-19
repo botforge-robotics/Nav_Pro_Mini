@@ -16,6 +16,7 @@
   <depend>nav_msgs</depend>
   <depend>nav2_msgs</depend>
   <depend>tf2_ros</depend>
+  <depend>navpromini_imu_interfaces</depend>
   <depend>navpromini_launch_manager_interfaces</depend>
 
   <!-- Already present on the robot as rosbridge's own dependency, so this adds

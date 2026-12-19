@@ -46,7 +46,8 @@ from navpromini_setup.robot_config import DEFAULT_ROBOT_PATH, config_path_presen
 STATE_FX: dict[str, tuple[str, str]] = {
     'boot': ('NavProMini', 'solid,255,0,0'),
     'setup': ('Setup WiFi - pass: navprosetup', 'blink,255,160,0,400'),
-    'joining': ('Connecting WiFi...', 'solid,0,200,220'),
+    'joining': ('Connecting WiFi...', 'solid,0,120,255'),
+    'starting': ('Starting...', 'solid,0,120,255'),
     'ready': ('', 'solid,0,200,40'),
     'mapping': ('Mapping...', 'breathe,0,120,255,1500'),
     'nav': ('Nav ready', 'solid,0,200,40'),
@@ -86,7 +87,7 @@ HARDWARE_READY_TIMEOUT_SEC = 5.0
 # CHARGING and then DISCHARGING 1.2s apart while the robot settled. Requiring
 # a state to persist before showing it keeps the LED from strobing during
 # those first seconds.
-CHARGE_DEBOUNCE_SEC = 0.6
+CHARGE_DEBOUNCE_SEC = 2.0
 
 HINT_PATH = Path(os.environ.get('NAVPRO_DISPLAY_HINT', '/run/navpro/display_state'))
 ROBOT_PATH = Path(os.environ.get('NAVPRO_ROBOT_YAML', str(DEFAULT_ROBOT_PATH)))
@@ -103,6 +104,13 @@ JS_QOS = QoSProfile(
     depth=5,
     reliability=ReliabilityPolicy.BEST_EFFORT,
     durability=DurabilityPolicy.VOLATILE,
+)
+
+LATCHED_STR_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
 )
 
 
@@ -124,7 +132,7 @@ class StatusDisplayNode(Node):
         # Liveness-only (see _hardware_ready) — not processed for anything
         # else, so best-effort/shallow queue is fine, same as joint_states.
         self.create_subscription(LaserScan, 'scan', self._on_scan, JS_QOS)
-        self.create_subscription(String, 'dock_status', self._on_dock_status, 10)
+        self.create_subscription(String, 'dock_status', self._on_dock_status, LATCHED_STR_QOS)
         self._dock_status: Optional[str] = None
         # What the battery currently says, and what we have committed to
         # showing — separated so the debounce can hold the LED steady while
@@ -174,8 +182,11 @@ class StatusDisplayNode(Node):
         new_state = (msg.data or '').strip().lower()
         if not new_state:
             return
-        # Don't let a late setup message undo post-setup states.
+        # Don't let a late setup message undo post-setup states, and never
+        # jump to ready/nav/mapping while offline/in setup mode.
         if new_state == 'setup' and self._state in ('joining', 'ready', 'nav', 'mapping', 'docking'):
+            return
+        if new_state in ('ready', 'nav', 'mapping', 'docking') and not self._wifi_site_online():
             return
         if new_state == self._state:
             return
@@ -193,6 +204,9 @@ class StatusDisplayNode(Node):
         if status != self._dock_status:
             self._dock_status = status
             self.get_logger().info(f'dock_status topic → {status}')
+            if status in ('charging', 'full', 'undocked') and self._state == 'docking':
+                self.get_logger().info(f'docking finished (dock_status={status}) — display state docking → ready')
+                self._state = 'ready'
             self._note_state_composed()
             self._compose_pending(self._state)
 
@@ -293,8 +307,6 @@ class StatusDisplayNode(Node):
         return False
 
     def _wifi_site_online(self) -> bool:
-        if self._setup_ap_really_up():
-            return False
         try:
             import subprocess
             r = subprocess.run(
@@ -305,17 +317,22 @@ class StatusDisplayNode(Node):
                 parts = line.split(':')
                 if len(parts) < 4:
                     continue
-                _dev, dtype, state, conn = parts[0], parts[1], parts[2], parts[3]
-                if dtype != 'wifi' or state != 'connected':
+                dev, dtype, state, conn = parts[0], parts[1], parts[2], parts[3]
+                if dtype not in ('wifi', 'ethernet') or state != 'connected':
                     continue
-                if not conn or conn == 'navpro-setup-ap':
+                if not conn or conn == 'navpro-setup-ap' or conn.startswith('NavPro-Setup-'):
                     continue
-                ip = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=3)
-                if ip.returncode == 0:
-                    raw_ips = (ip.stdout or '').strip().split()
-                    non_ap_ips = [a for a in raw_ips if not a.startswith('10.42.') and not a.startswith('127.')]
-                    if non_ap_ips:
-                        return True
+                if dev:
+                    dev_ip = subprocess.run(
+                        ['ip', '-4', '-o', 'addr', 'show', 'dev', dev],
+                        capture_output=True, text=True, timeout=3,
+                    )
+                    if dev_ip.returncode == 0 and dev_ip.stdout:
+                        for tok in dev_ip.stdout.split():
+                            if '/' in tok:
+                                addr = tok.split('/', 1)[0]
+                                if addr and not addr.startswith('127.') and not addr.startswith('10.42.0.'):
+                                    return True
         except Exception:  # noqa: BLE001
             pass
         return False
@@ -325,15 +342,17 @@ class StatusDisplayNode(Node):
         changed = False
         hint_live = self._read_hint_state()
 
-        # Reality check: stay in setup if AP is running and site wifi is offline;
-        # otherwise leave setup if site wifi is online.
-        if self._setup_ap_really_up() and not self._wifi_site_online():
+        # Reality check: stay in setup if AP is running and site network is offline;
+        # otherwise leave setup/boot/joining once site wifi/ethernet is online.
+        site_online = self._wifi_site_online()
+        ap_up = self._setup_ap_really_up()
+        if ap_up and not site_online and hint_live not in ('joining', 'error'):
             if self._state != 'setup':
                 self.get_logger().info('Setup AP is active and site Wi-Fi offline — display state → setup')
                 self._state = 'setup'
                 changed = True
-        elif self._state == 'setup' and not self._setup_ap_really_up() and self._wifi_site_online():
-            self.get_logger().info('Wi‑Fi online and no setup AP — display setup → ready')
+        elif self._state in ('boot', 'setup', 'joining') and not ap_up and site_online:
+            self.get_logger().info(f'Network online and no setup AP — display {self._state} → ready')
             self._state = 'ready'
             try:
                 HINT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -343,7 +362,7 @@ class StatusDisplayNode(Node):
             changed = True
 
         # 1) Config file is authoritative over setup hotspot — but do not
-        # clobber an in-progress joining/error hint (portal still driving UI).
+        # clobber an in-progress joining/error hint or mark ready before network is online.
         try:
             robot_mtime = ROBOT_PATH.stat().st_mtime if ROBOT_PATH.is_file() else None
         except OSError:
@@ -355,21 +374,21 @@ class StatusDisplayNode(Node):
                 if cfg is not None:
                     if self._set_robot_name(cfg.name):
                         changed = True
-                    # Stale setup hint while AP is down: leave setup.
-                    if hint_live == 'setup' and not self._setup_ap_really_up():
-                        if self._state in ('boot', 'setup', 'joining', 'error'):
+                    # Stale setup hint while AP is down: leave setup only if network is online.
+                    if hint_live == 'setup' and not ap_up:
+                        if self._state in ('boot', 'setup', 'joining', 'error') and site_online:
                             self._state = 'ready'
                             changed = True
                     elif hint_live in ('joining', 'error'):
                         pass
                     elif self._state in ('boot', 'setup', 'joining', 'error'):
-                        if self._setup_ap_really_up() and not self._wifi_site_online():
+                        if ap_up and not site_online:
                             if self._state != 'setup':
                                 self._state = 'setup'
                                 changed = True
-                        else:
+                        elif site_online:
                             self.get_logger().info(
-                                f'robot.yaml present — display {self._state} → ready'
+                                f'robot.yaml present and network online — display {self._state} → ready'
                             )
                             self._state = 'ready'
                             changed = True
@@ -408,6 +427,9 @@ class StatusDisplayNode(Node):
             else:
                 if line2 and self._set_robot_name(line2):
                     changed = True
+                if hint_state in ('ready', 'nav') and not site_online:
+                    # Never show ready/green before Wi-Fi or Ethernet is online.
+                    return changed
                 if hint_state in STATE_FX and hint_state != self._state:
                     regress = {'ready', 'nav', 'mapping'}
                     if self._state in regress and hint_state == 'setup':
@@ -440,7 +462,7 @@ class StatusDisplayNode(Node):
             if r.returncode == 0 and r.stdout:
                 ips = r.stdout.strip().split()
                 for addr in ips:
-                    if not addr.startswith('127.') and not addr.startswith('10.42.'):
+                    if not addr.startswith('127.') and not addr.startswith('10.42.0.'):
                         return addr
                 if ips:
                     return ips[0]
@@ -458,6 +480,9 @@ class StatusDisplayNode(Node):
             return f'Setup WiFi  pw:{pw}  http://10.42.0.1/'
         if state == 'joining':
             return f'{name} - Connecting WiFi...' if name else 'Connecting WiFi...'
+        if state == 'starting':
+            ip = self._get_robot_ip()
+            return ip or name or default_text
         if state == 'ready':
             # Always show robot IP when everything is OK (never show 'Ready' text)
             ip = self._get_robot_ip()
@@ -493,21 +518,21 @@ class StatusDisplayNode(Node):
         # from Wi-Fi/config presence — see _sync_from_disk. Downgrading only
         # what's actually shown here, not self._state itself, keeps that
         # method's already-intricate hint/mtime race handling untouched.
-        display_state = 'boot' if state == 'ready' and not self._hardware_ready() else state
+        display_state = 'starting' if state == 'ready' and not self._hardware_ready() else state
         text, led = STATE_FX.get(display_state, STATE_FX['boot'])
-        is_docking = (self._dock_status in DOCKING_STATES) or (display_state == 'docking') or (state == 'docking')
+        is_docking = (self._dock_status in DOCKING_STATES) or (display_state == 'docking' and self._dock_status not in ('charging', 'full', 'undocked'))
         if is_docking:
             self._pending_text = self._oled_ascii('Docking...')[:192]
             self._pending_led = 'solid,255,255,255'
         else:
             self._pending_text = self._oled_ascii(self._compose_text(display_state, text))[:192]
             # Priority is strictly based on lifecycle (Doc §1 & §6):
-            # Lifecycle takes top priority: boot (solid red), setup (amber), joining (cyan),
+            # Lifecycle takes top priority: boot (solid red), setup (amber), joining/starting (blue),
             # mapping (blue breathe), error (blink red), offline (grey).
             # ONLY after fully set up (ready/nav) does battery animation have priority when docked & charging.
-            if display_state in ('boot', 'setup', 'joining', 'mapping', 'error', 'offline'):
+            if display_state in ('boot', 'setup', 'joining', 'starting', 'mapping', 'error', 'offline'):
                 self._pending_led = led
-            elif self._charge_shown == 'charging':
+            elif self._charge_shown == 'charging' or self._dock_status == 'charging':
                 # Docked & Charging -> Breathing Green (Doc §1)
                 self._pending_led = 'breathe,0,255,0,1500'
             else:
